@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "backend_rules": {
+    "TQ2_0": {
+      "preferred_order": ["cuda-custom", "vulkan", "rocm", "cpu", "cuda"],
+      "warn_backends": {
+        "cuda": "En llama.cpp estandar, CUDA puede hacer fallback a CPU con modelos TQ2_0 (rendimiento muy inferior a Vulkan)."
+      },
+      "reason": "Cuantizacion ternaria TQ2_0: Vulkan usa la GPU de forma nativa; CUDA estandar cae a CPU."
+    },
+    "TQ1_0": {
+      "preferred_order": ["cuda-custom", "vulkan", "rocm", "cpu", "cuda"],
+      "warn_backends": {
+        "cuda": "En llama.cpp estandar, CUDA puede caer a CPU con modelos TQ1_0."
+      },
+      "reason": "Cuantizacion ternaria TQ1_0: se prioriza backend parcheado o Vulkan."
+    },
+    "default": {
+      "preferred_order": ["cuda", "cuda-custom", "rocm", "vulkan", "cpu"],
+      "warn_backends": {},
+      "reason": "Cuantizacion estandar: maxima velocidad con CUDA en NVIDIA, ROCm/Vulkan en AMD/Intel."
+    }
+  },
+  "file_type_map": {
+    "0": "F32",
+    "1": "F16",
+    "2": "Q4_0",
+    "3": "Q4_1",
+    "7": "Q8_0",
+    "8": "Q5_0",
+    "9": "Q5_1",
+    "10": "Q2_K",
+    "11": "Q3_K_S",
+    "12": "Q3_K_M",
+    "13": "Q3_K_L",
+    "14": "Q4_K_S",
+    "15": "Q4_K_M",
+    "16": "Q5_K_S",
+    "17": "Q5_K_M",
+    "18": "Q6_K",
+    "19": "IQ2_XXS",
+    "20": "IQ2_XS",
+    "21": "Q2_K_S",
+    "22": "IQ3_XS",
+    "23": "IQ3_XXS",
+    "24": "IQ1_S",
+    "25": "IQ4_NL",
+    "26": "IQ3_S",
+    "27": "IQ3_M",
+    "28": "IQ2_S",
+    "29": "IQ2_M",
+    "30": "IQ4_XS",
+    "31": "IQ1_M",
+    "32": "BF16",
+    "34": "IQ1_S_R4",
+    "36": "TQ1_0",
+    "37": "TQ2_0",
+    "38": "MXFP4"
+  },
+  "kv_bytes_per_elem": {
+    "f32": 4.0,
+    "f16": 2.0,
+    "bf16": 2.0,
+    "f8_e4m3": 1.0,
+    "q8_0": 1.0625,
+    "q5_1": 0.75,
+    "q5_0": 0.6875,
+    "q4_1": 0.625,
+    "q4_0": 0.5625,
+    "iq4_nl": 0.5625
+  },
+  "sampling_presets": {
+    "loyal": {
+      "label": "Recomendado Loyal 6GB",
+      "temp": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0
+    },
+    "chat": {
+      "label": "Chat equilibrado",
+      "temp": 0.7,
+      "top_p": 0.9,
+      "top_k": 40,
+      "min_p": 0.05
+    },
+    "coding": {
+      "label": "Codigo y precision",
+      "temp": 0.2,
+      "top_p": 0.9,
+      "top_k": 20,
+      "min_p": 0.05
+    },
+    "creative": {
+      "label": "Creativo",
+      "temp": 1.0,
+      "top_p": 0.95,
+      "top_k": 40,
+      "min_p": 0.02
+    }
+  }
+}

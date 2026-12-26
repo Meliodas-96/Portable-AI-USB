@@ -1,0 +1,49 @@
+# Binarios de llama.cpp (descargar desde Releases oficiales)
+bin/
+
+# Modelos GGUF y caches de descarga (archivos muy pesados)
+modelos/
+*.gguf
+*.bin
+*.safetensors
+.huggingface/
+
+# Perfiles locales y benchmarks especificos de cada PC (contienen hostname/hardware)
+config/profiles/
+logs/
+*.log
+
+# Entornos virtuales y cache de Python
+.venv/
+.venv-win/
+.venv-linux/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.req.sha256
+
+# Archivos temporales / comprimidos / ejecutables sueltos
+*.exe
+*.dll
+*.so
+*.so.*
+*.dylib
+*.tar.gz
+*.tgz
+*.zip
+*.tmp
+*.bak
+
+# Secretos y configuracion local
+.env
+.env.*
+*.key
+*.pem
+
+# Sistema operativo / editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

@@ -1,0 +1,7 @@
+# Paquetes Python requeridos por AI-Portable.
+# Actualmente launcher.py usa solo la libreria estandar de Python 3.8+,
+# por lo que no se necesita instalar nada ni crear un venv vacio en el USB.
+#
+# Si en el futuro agregas paquetes aqui (uno por linea, ej. "rich>=13.0"),
+# launcher.py verificara automaticamente el venv adecuado (local o en cache
+# si el USB es exFAT/noexec), lo creara si falta e instalara los paquetes.

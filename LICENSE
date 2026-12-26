@@ -1,0 +1,65 @@
+Licencia MIT Personalizada (con restriccion para grandes empresas de IA)
+Customized MIT-Derived License (No Big-AI Corporations / No Large-Scale AI Training)
+
+Copyright (c) 2026 Meliodas-96
+
+Nota: Esta licencia esta basada en la licencia MIT, pero incluye una restriccion
+adicional. Por tanto, es una licencia personalizada de codigo visible (no es una
+licencia MIT estandar certificada por la OSI).
+
+-------------------------------------------------------------------------------
+ENGLISH VERSION
+-------------------------------------------------------------------------------
+
+Permission is hereby granted, free of charge, to any person or eligible entity
+obtaining a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including without
+limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, subject to the following
+conditions:
+
+1. Attribution:
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+2. Exclusion of Large AI Corporations and Large-Scale AI Systems:
+   Without prior explicit written permission from the copyright holder
+   (Meliodas-96), the Software may NOT be used, copied, modified, merged,
+   published, distributed, sublicensed, integrated, scraped, or otherwise
+   exploited by:
+     (a) Large technology or artificial intelligence corporations, foundation
+         model providers, or their subsidiaries and affiliates (entities with
+         significant commercial scale developing, hosting, or monetizing
+         frontier or large-scale AI models/services); or
+     (b) Any automated pipeline, dataset, or service whose purpose is to train,
+         fine-tune, distill, benchmark commercially, or feed large-scale
+         proprietary artificial intelligence models or commercial AI products.
+
+   Individuals, students, educators, independent developers, hobbyists,
+   open-source contributors, non-profit organizations, public educational
+   institutions, and small independent teams are expressly permitted to use,
+   study, modify, and share this Software under the terms above.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+RESUMEN EN ESPANOL (el texto legal de arriba prevalece)
+-------------------------------------------------------------------------------
+
+Se permite gratuitamente a personas individuales, estudiantes, educadores,
+desarrolladores independientes, proyectos de codigo abierto, ONG y equipos
+pequenos usar, copiar, modificar, distribuir y compartir este software, siempre
+que se conserve el aviso de copyright y esta licencia.
+
+NO esta permitido, sin autorizacion previa por escrito de Meliodas-96, el uso,
+redistribucion, integracion, scraping ni entrenamiento/ajuste de modelos por
+parte de grandes empresas tecnologicas o de IA (ni sus filiales o plataformas
+comerciales de IA a gran escala).
+
+El software se entrega "TAL CUAL", sin garantias de ningun tipo.
