@@ -1403,8 +1403,17 @@ def estimate_kv_gib(m: ModelInfo, ctx: int, kv_type: str, compat: Dict[str, Any]
     return (ctx * attn_layers * hkv * (kd + vd) * b_el / (1024 ** 3)) + (0.25 if interval > 1 else 0.0)
 
 
-def estimate_vram_gib(m: ModelInfo, ctx: int, kv_type: str, compat: Dict[str, Any]) -> float:
-    return m.size_gib * 1.04 + estimate_kv_gib(m, ctx, kv_type, compat) + (0.9 if m.size_gib >= 4.0 else 0.6)
+def estimate_vram_gib(m: ModelInfo, ctx: int, kv_type: str, compat: Dict[str, Any], margin_gib: Optional[float] = None) -> float:
+    margin = margin_gib if margin_gib is not None else (0.9 if m.size_gib >= 4.0 else 0.6)
+    return m.size_gib * 1.02 + estimate_kv_gib(m, ctx, kv_type, compat) + margin
+
+
+def _dynamic_fit_target_mib(free_vram_gib: float) -> int:
+    if free_vram_gib >= 12.0:
+        return 1024
+    if free_vram_gib >= 8.0:
+        return 512
+    return 256
 
 
 def default_sampling(m: ModelInfo, compat: Dict[str, Any]) -> Dict[str, Any]:
@@ -1417,46 +1426,49 @@ def default_sampling(m: ModelInfo, compat: Dict[str, Any]) -> Dict[str, Any]:
 
 def compute_fit_for_target(
     si: SystemInfo, m: ModelInfo, backend: str, dev: Optional[DeviceInfo], compat: Dict[str, Any], multi_devs: Optional[List[DeviceInfo]] = None
-) -> Tuple[int, str, str, str, str, int, int, float, List[str]]:
-    """Devuelve (ctx, kv, fa, ngl, badge, batch, ubatch, est_vram, warnings)."""
+) -> Tuple[int, str, str, str, str, int, int, int, float, List[str]]:
+    """Devuelve (ctx, kv, fa, ngl, badge, batch, ubatch, fit_target_mib, est_vram, warnings)."""
     max_native = m.context_length if m.context_length > 0 else 8192
     warn_map = get_rule(m, compat).get("warn_backends", {})
     warnings: List[str] = [warn_map[backend]] if backend in warn_map else []
     if backend == "cpu":
         if si.ram_free_gib >= 16 and m.size_gib <= si.ram_free_gib * 0.65:
-            return min(8192, max_native), "f16", "auto", "0", "[Solo CPU]", 1024, 256, 0.0, warnings
+            return min(8192, max_native), "f16", "auto", "0", "[Solo CPU]", 1024, 256, 0, 0.0, warnings
         if m.size_gib <= si.ram_free_gib * 0.80:
-            return min(4096, max_native), "f16", "auto", "0", "[Solo CPU]", 1024, 256, 0.0, warnings
+            return min(4096, max_native), "f16", "auto", "0", "[Solo CPU]", 1024, 256, 0, 0.0, warnings
         warnings.append("RAM libre limitada para ejecutar este modelo en CPU.")
-        return 2048, "f16", "auto", "0", "[Justo RAM]", 1024, 256, 0.0, warnings
+        return 2048, "f16", "auto", "0", "[Justo RAM]", 1024, 256, 0, 0.0, warnings
 
     if multi_devs:
         free_total = sum(d.free_gib for d in multi_devs)
         modern = all(d.is_modern_gpu for d in multi_devs)
+        fit_t = _dynamic_fit_target_mib(min(d.free_gib for d in multi_devs))
         if not modern:
             warnings.append("Una de las GPUs no soporta FP16/matrix cores; puede frenar la velocidad.")
         est = estimate_vram_gib(m, 8192, "f16", compat)
         if est <= free_total:
-            return min(8192, max_native), "f16", ("on" if modern else "auto"), "all", "[Multi-GPU]", 2048, 512, est, warnings
-        return min(4096, max_native), "q8_0", ("on" if modern else "auto"), "auto", "[Multi-GPU Hibrido]", 1024, 256, est, warnings
+            return min(8192, max_native), "f16", ("on" if modern else "auto"), "all", "[Multi-GPU]", 2048, 512, fit_t, est, warnings
+        return min(4096, max_native), "q8_0", "on", "auto", "[Multi-GPU Hibrido]", 1024, 256, fit_t, est, warnings
 
     assert dev is not None
     free_v = dev.free_gib
+    fit_t = _dynamic_fit_target_mib(free_v)
+    margin_g = (fit_t / 1024.0) + 0.15
     fa = "on" if dev.is_modern_gpu else "auto"
     bs, ubs = (2048, 512) if (free_v >= 6.0 and not dev.uma) else (1024, 256)
     for kv, badge in (("f16", "[GPU - Rapido]"), ("q8_0", "[GPU + KV8]")):
         for cand in (8192, 4096, 2048):
             if cand > max_native and max_native >= 2048:
                 continue
-            need = estimate_vram_gib(m, cand, kv, compat)
+            need = estimate_vram_gib(m, cand, kv, compat, margin_gib=margin_g)
             if need <= free_v:
-                return cand, kv, ("on" if kv != "f16" else fa), "all", badge, bs, ubs, round(need, 2), warnings
+                return cand, kv, ("on" if kv != "f16" else fa), "all", badge, bs, ubs, fit_t, round(need, 2), warnings
     if m.size_gib <= si.ram_free_gib * 0.80:
         c = 4096 if si.ram_free_gib >= 12 else 2048
         warnings.append(f"Excede VRAM libre de {dev.device_id} ({free_v:.1f} GiB); se usara modo hibrido (--fit).")
-        return c, "q8_0", fa, "auto", "[Hibrido GPU+RAM]", bs, ubs, round(estimate_vram_gib(m, c, "q8_0", compat), 2), warnings
+        return c, "q8_0", "on", "auto", "[Hibrido GPU+RAM]", bs, ubs, fit_t, round(estimate_vram_gib(m, c, "q8_0", compat, margin_gib=margin_g), 2), warnings
     warnings.append("Memoria muy justa; considera reducir contexto o cerrar apps.")
-    return 2048, "q8_0", fa, "auto", "[Justo memoria]", 1024, 256, round(estimate_vram_gib(m, 2048, "q8_0", compat), 2), warnings
+    return 2048, "q8_0", "on", "auto", "[Justo memoria]", 1024, 256, fit_t, round(estimate_vram_gib(m, 2048, "q8_0", compat, margin_gib=margin_g), 2), warnings
 
 
 def build_plan(
@@ -1471,6 +1483,7 @@ def build_plan(
     degraded: Optional[Dict[str, str]] = None,
 ) -> LaunchPlan:
     deg = degraded or {}
+    manual_pick = backend is not None
     rule = get_rule(m, compat)
     reason = rule.get("reason", "")
     measured_tg = measured_pp = None
@@ -1512,14 +1525,19 @@ def build_plan(
         if backend is None:
             backend, device, reason = "cpu", None, "Solo CPU (no se detecto GPU compatible)."
 
-    ctx, kv, fa, ngl, badge, bs, ubs, est_v, warns = compute_fit_for_target(si, m, backend, device, compat, multi_devs)
-    if device is not None and len([d for d in si.devices if d.backend == backend]) > 1 and not multi_devs:
+    ctx, kv, fa, ngl, badge, bs, ubs, fit_t, est_v, warns = compute_fit_for_target(si, m, backend, device, compat, multi_devs)
+    if manual_pick:
+        target_lbl = ",".join(d.device_id for d in multi_devs) if multi_devs else (device.device_id if device else "CPU")
+        reason = f"Seleccion manual: {target_lbl}."
+        if device is not None and not device.is_modern_gpu and device.backend == "vulkan":
+            warns.append(f"{device.device_id} ({device.name}) no tiene FP16 ni matrix cores; su velocidad en modelos grandes es fisicamente limitada.")
+    elif device is not None and len([d for d in si.devices if d.backend == backend]) > 1 and not multi_devs:
         reason += f" GPU fijada en {device.device_id} (evita mezcla con GPUs mas lentas)."
 
     return LaunchPlan(
         model=m, backend=backend, device_id=device.device_id if device else None,
         multi_gpu_devices=[d.device_id for d in multi_devs] if multi_devs else [],
-        mode=mode, ngl=ngl, use_fit=(backend != "cpu"), fit_target_mib=1024,
+        mode=mode, ngl=ngl, use_fit=(backend != "cpu"), fit_target_mib=fit_t,
         ctx=ctx, kv_type=kv, flash_attn=fa, batch_size=bs, ubatch_size=ubs,
         threads=si.physical_cores, threads_batch=max(si.physical_cores, si.logical_threads),
         load_mode="none" if si.storage.is_removable_or_exfat else "auto",
@@ -1795,10 +1813,10 @@ def choose_gpu_and_engine(si: SystemInfo, m: ModelInfo, compat: Dict[str, Any], 
     return rec
 
 
-def apply_quick_profile(plan: LaunchPlan, compat: Dict[str, Any]) -> None:
+def apply_quick_profile(si: SystemInfo, plan: LaunchPlan, compat: Dict[str, Any]) -> None:
     presets = compat.get("sampling_presets", {})
     print("\n" + c_cyan("--- Perfiles rapidos ---"))
-    print("  [A] Chat rapido / diario   (ctx 8192, thinking off, f16)")
+    print("  [A] Chat rapido / diario   (ajusta ctx sin desbordar VRAM, thinking off)")
     print("  [B] Programacion / codigo  (temp 0.2, ngram-cache, preciso)")
     print("  [C] Textos largos / docs   (ctx 16384-32768, kv q8_0, fa on)")
     print("  [D] Razonamiento profundo  (thinking budget 1024 / on)")
@@ -1806,9 +1824,19 @@ def apply_quick_profile(plan: LaunchPlan, compat: Dict[str, Any]) -> None:
     print("  [F] Modo Router web        (cambia entre modelos en web sin reiniciar)")
     print("  [G] Acceso en red (LAN)    (0.0.0.0 + API key opcional)")
     p = input("\nElige perfil (Enter = cancelar): ").strip().upper()
+    cur_dev = next((d for d in si.devices if d.backend == plan.backend and d.device_id == plan.device_id), None)
     if p == "A":
         plan.profile_label = "Chat rapido"
-        plan.ctx = min(8192, plan.model.context_length or 8192)
+        target_ctx = min(8192, plan.model.context_length or 8192)
+        if cur_dev is not None:
+            margin_g = (plan.fit_target_mib / 1024.0) + 0.15
+            if estimate_vram_gib(plan.model, target_ctx, plan.kv_type, compat, margin_gib=margin_g) <= cur_dev.free_gib:
+                plan.ctx = target_ctx
+            else:
+                plan.ctx = min(plan.ctx, 2048 if cur_dev.free_gib < 8.0 else 4096)
+                print(c_yellow(f"  [AVISO] Contexto mantenido en {plan.ctx} para no expulsar mas capas de {cur_dev.device_id}."))
+        else:
+            plan.ctx = min(plan.ctx, target_ctx)
         plan.reasoning = "off" if plan.model.supports_thinking else "auto"
         plan.spec_type = "none"
         if not plan.model.is_loyal:
@@ -1819,8 +1847,11 @@ def apply_quick_profile(plan: LaunchPlan, compat: Dict[str, Any]) -> None:
         plan.spec_type = "ngram-cache"
     elif p == "C":
         plan.profile_label = "Textos largos"
-        plan.ctx = min(16384, plan.model.context_length or 16384)
-        plan.kv_type, plan.flash_attn = "q8_0", "on"
+        new_ctx = min(16384, plan.model.context_length or 16384)
+        plan.ctx, plan.kv_type, plan.flash_attn = new_ctx, "q8_0", "on"
+        if cur_dev is not None and estimate_vram_gib(plan.model, new_ctx, "q8_0", compat) > cur_dev.free_gib:
+            plan.ngl = "auto"
+            print(c_yellow(f"  [AVISO] {new_ctx} tokens superan la VRAM libre de {cur_dev.device_id}; se usara modo hibrido (--fit)."))
     elif p == "D":
         plan.profile_label = "Razonamiento"
         if plan.model.supports_thinking:
@@ -2126,7 +2157,7 @@ def main() -> int:
             plan.mode = "cli"
             break
         elif ch == "2":
-            apply_quick_profile(plan, compat)
+            apply_quick_profile(si, plan, compat)
             continue
         elif ch == "3":
             if run_auto_benchmark(si, model, machine_id, profile, compat):
