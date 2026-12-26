@@ -30,7 +30,7 @@ install_python_pkg() {
     if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
         sudo_cmd="sudo"
     elif [ "$(id -u)" -ne 0 ]; then
-        echo "[!] Necesitas permisos de root o sudo para instalar paquetes del sistema."
+        echo "[!] Necesitas root o sudo para instalar paquetes."
         return 1
     fi
 
@@ -50,49 +50,33 @@ install_python_pkg() {
     elif command -v apk >/dev/null 2>&1; then
         $sudo_cmd apk add --no-cache python3
     else
-        echo "[!] No se detecto gestor de paquetes compatible (apt/dnf/pacman/zypper/apk)."
-        echo "    Instala Python 3.8+ manualmente y vuelve a ejecutar ./lanzar-linux.sh"
+        echo "[!] Gestor de paquetes no soportado. Instala Python 3.8+ manualmente."
         return 1
     fi
 }
 
 NEED_VENV=0
-if has_active_reqs; then
-    NEED_VENV=1
-fi
+has_active_reqs && NEED_VENV=1
 for arg in "$@"; do
     [ "$arg" = "--force-venv" ] && NEED_VENV=1
 done
 
-# 1) Verificar Python 3.8+
 if ! has_python38; then
     echo ""
     echo "[!] No se encontro Python 3.8+ en este equipo."
-    read -rp "¿Instalar Python 3 automaticamente con tu gestor de paquetes? (S/n): " ans
-    case "${ans,,}" in
-        n|no) echo "Cancelado."; exit 1 ;;
-    esac
+    read -rp "¿Instalar Python 3 automaticamente? (S/n): " ans
+    case "${ans,,}" in n|no) exit 1 ;; esac
     install_python_pkg "$NEED_VENV"
-    if ! has_python38; then
-        echo "[!] Python 3.8+ sigue sin estar disponible."
-        exit 1
-    fi
+    has_python38 || { echo "[!] Python 3.8+ sigue sin estar disponible."; exit 1; }
 fi
 
-# 2) Si hay paquetes en requirements.txt (o --force-venv), asegurar modulo venv
 if [ "$NEED_VENV" -eq 1 ] && ! has_venv_module; then
     echo ""
     echo "[!] Falta el modulo 'venv' de Python (necesario por requirements.txt)."
     read -rp "¿Instalar python3-venv automaticamente? (S/n): " ans
-    case "${ans,,}" in
-        n|no) echo "Cancelado."; exit 1 ;;
-    esac
+    case "${ans,,}" in n|no) exit 1 ;; esac
     install_python_pkg 1
-    if ! has_venv_module; then
-        echo "[!] No se pudo activar el modulo venv de Python."
-        exit 1
-    fi
+    has_venv_module || { echo "[!] No se pudo activar venv."; exit 1; }
 fi
 
-# 3) Delegar verificacion de venv, dependencias y arranque a launcher.py
 exec python3 "$LAUNCHER" "$@"

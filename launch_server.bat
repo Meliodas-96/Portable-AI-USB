@@ -5,18 +5,18 @@ set "PYTHONUTF8=1"
 set "BASE_DIR=%~dp0"
 set "PY_CMD="
 
-REM 1) Buscar Python 3.8+ ya instalado (descarta stub falso de Microsoft Store)
+REM 1) Buscar Python 3.8+ real (descarta stub falso de Microsoft Store)
 call :find_python
 if defined PY_CMD goto :run_launcher
 
-REM 2) Python no encontrado: ofrecer instalacion automatica con winget
+REM 2) Si no esta instalado, ofrecer instalacion con winget
 echo.
 echo [!] No se encontro Python 3.8+ en este equipo.
 where winget >nul 2>&1
 if errorlevel 1 (
-    echo [!] winget no esta disponible en este equipo.
+    echo [!] winget no esta disponible.
     echo     Instala Python 3.12 desde: https://www.python.org/downloads/
-    echo     (Marca la casilla "Add python.exe to PATH" y vuelve a abrir iniciar-win.bat)
+    echo     (Marca "Add python.exe to PATH" y vuelve a abrir launch_server.bat)
     goto :fail
 )
 
@@ -28,15 +28,13 @@ echo [*] Instalando Python 3.12...
 winget install --id Python.Python.3.12 -e --source winget --scope user --accept-package-agreements --accept-source-agreements
 if errorlevel 1 (
     echo [!] Error al instalar Python con winget.
-    echo     Descargalo manualmente desde: https://www.python.org/downloads/
     goto :fail
 )
 
-REM Recargar deteccion buscando tambien rutas tipicas aunque PATH no se haya actualizado aun
 call :find_python
 if not defined PY_CMD (
-    echo [!] Python se instalo, pero esta ventana aun no lo detecta.
-    echo     Cierra esta ventana y vuelve a ejecutar iniciar-win.bat.
+    echo [!] Python se instalo, pero esta ventana aun no lo ve.
+    echo     Cierrala y vuelve a ejecutar launch_server.bat.
     goto :fail
 )
 
