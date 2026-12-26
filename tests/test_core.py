@@ -289,6 +289,50 @@ class TestHfAndAuxPairing(unittest.TestCase):
             finally:
                 gguf.MODELS_DIR = orig_dir
 
+    def test_template_reasoning_effort_and_flags(self) -> None:
+        tpl_effort = (
+            "{%- set reasoning_effort = reasoning_effort | default('xhigh', true) -%}\n"
+            "{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}"
+        )
+        sup, lvls, default_e = gguf.detect_template_reasoning(tpl_effort)
+        self.assertTrue(sup)
+        self.assertEqual(lvls, ["low", "medium", "high", "xhigh"])
+        self.assertEqual(default_e, "xhigh")
+
+        sup_q, lvls_q, def_q = gguf.detect_template_reasoning("{% if enable_thinking %}<think>{% endif %}")
+        self.assertTrue(sup_q)
+        self.assertEqual((lvls_q, def_q), ([], ""))
+
+        sup_no, lvls_no, def_no = gguf.detect_template_reasoning("{{ message.content }}")
+        self.assertFalse(sup_no)
+        self.assertEqual((lvls_no, def_no), ([], ""))
+
+        si = _make_sys()
+        m = models.ModelInfo(
+            path="/m/mg.gguf", rel_path="mg.gguf", size_bytes=14 * (1024 ** 3), size_gib=14.0,
+            arch="muse-glimmer", quant="Q4_K_S", supports_thinking=True,
+            reasoning_effort_levels=["low", "medium", "high", "xhigh"], reasoning_default_effort="xhigh",
+        )
+        plan = planner.build_plan(si, m, core.load_compat(), {}, mode="cli")
+        self.assertEqual((plan.reasoning, plan.reasoning_budget, plan.reasoning_effort), ("off", 0, "low"))
+        cmd, _ = runner.build_command(si, plan)
+        assert cmd is not None
+        self.assertIn("--reasoning", cmd)
+        self.assertIn("off", cmd)
+        self.assertIn("--reasoning-budget", cmd)
+        self.assertIn("0", cmd)
+        self.assertIn("--reasoning-effort", cmd)
+        self.assertIn("low", cmd)
+
+        # Manual override must still emit flags even if template detection returned False
+        m_plain = models.ModelInfo(path="/m/p.gguf", rel_path="p.gguf", size_bytes=4 * (1024 ** 3), size_gib=4.0, arch="custom", quant="Q4_K_M")
+        p_plain = planner.build_plan(si, m_plain, core.load_compat(), {}, mode="cli")
+        p_plain.reasoning = "off"
+        cmd_plain, _ = runner.build_command(si, p_plain)
+        assert cmd_plain is not None
+        self.assertIn("--reasoning", cmd_plain)
+        self.assertIn("--reasoning-budget", cmd_plain)
+
 
 if __name__ == "__main__":
     unittest.main()

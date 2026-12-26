@@ -55,6 +55,36 @@ def guess_draft_spec_type(path_or_name: str) -> str:
     return "draft-simple"
 
 
+_THINKING_MARKERS = (
+    "<think>", "enable_thinking", "reasoning_effort", "reasoning_content",
+    "<|thought|>", "start_thought", "end_thought", "thinking_budget",
+)
+_EFFORT_MAP_RE = re.compile(r"reasoning_effort_map\s*=\s*\{([^}]+)\}", re.IGNORECASE)
+_EFFORT_KEY_RE = re.compile(r"['\"]([a-z0-9_-]+)['\"]\s*:")
+_EFFORT_DEF_RE = re.compile(r"reasoning_effort\s*=\s*reasoning_effort\s*\|\s*default\(\s*['\"]([a-z0-9_-]+)['\"]", re.IGNORECASE)
+
+
+def detect_template_reasoning(tpl: str) -> Tuple[bool, List[str], str]:
+    """Detecta soporte de thinking/reasoning, niveles de reasoning_effort y default desde la plantilla Jinja."""
+    low = tpl.lower()
+    supports = any(marker in low for marker in _THINKING_MARKERS)
+    levels: List[str] = []
+    default_effort = ""
+    m_map = _EFFORT_MAP_RE.search(tpl)
+    if m_map:
+        levels = [k.lower() for k in _EFFORT_KEY_RE.findall(m_map.group(1))]
+    elif "reasoning_effort" in low:
+        for cand in ("minimal", "low", "medium", "high", "xhigh"):
+            if f"'{cand}'" in low or f'"{cand}"' in low:
+                levels.append(cand)
+    m_def = _EFFORT_DEF_RE.search(tpl)
+    if m_def:
+        default_effort = m_def.group(1).lower()
+    if levels or default_effort:
+        supports = True
+    return supports, levels, default_effort
+
+
 def _gguf_str(f, max_keep: int = 8192) -> Optional[str]:
     raw = f.read(8)
     if len(raw) < 8:
@@ -148,7 +178,14 @@ def inspect_gguf(path: Path, rel_path: str, compat: Dict[str, Any]) -> ModelInfo
                 elif key == "general.sampling.min_p" and isinstance(val, (int, float)): info.embedded_sampling["min_p"] = round(float(val), 4)
                 elif key.startswith("prism.hadamard"): info.is_hadamard = True
                 elif key.startswith("loyal."): info.is_loyal = True
-                elif is_tpl and isinstance(val, str) and ("<think>" in val or "enable_thinking" in val): info.supports_thinking = True
+                elif is_tpl and isinstance(val, str):
+                    sup_th, eff_lvls, eff_def = detect_template_reasoning(val)
+                    if sup_th:
+                        info.supports_thinking = True
+                    if eff_lvls:
+                        info.reasoning_effort_levels = eff_lvls
+                    if eff_def:
+                        info.reasoning_default_effort = eff_def
                 elif key.endswith(".block_count") and isinstance(val, int): info.block_count = val
                 elif key.endswith(".context_length") and isinstance(val, int): info.context_length = val
                 elif key.endswith(".embedding_length") and isinstance(val, int): info.embedding_length = val

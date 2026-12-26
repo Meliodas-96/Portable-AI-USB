@@ -117,6 +117,8 @@ class ModelInfo:
     is_hadamard: bool = False
     is_loyal: bool = False
     supports_thinking: bool = False
+    reasoning_effort_levels: List[str] = field(default_factory=list)
+    reasoning_default_effort: str = ""
     embedded_sampling: Dict[str, Any] = field(default_factory=dict)
     mmproj_path: Optional[str] = None
     mmproj_size_gib: float = 0.0
@@ -217,6 +219,7 @@ class LaunchPlan:
     cache_reuse: int = 0
     reasoning: str = "auto"  # "off" | "budget" | "on" | "auto"
     reasoning_budget: int = -1
+    reasoning_effort: str = ""
     sampling: Dict[str, Any] = field(default_factory=dict)
     spec_type: str = "none"
     draft_model_path: Optional[str] = None

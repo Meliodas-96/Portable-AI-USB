@@ -156,10 +156,14 @@ def apply_quick_profile(si: SystemInfo, plan: LaunchPlan, compat: Dict[str, Any]
                 print(c_yellow(f"  [AVISO] Contexto mantenido en {plan.ctx} para no expulsar mas capas de {cur_dev.device_id}."))
         else:
             plan.ctx = min(plan.ctx, target_ctx)
+        plan.ctx = min(plan.ctx, target_ctx) if cur_dev is None else plan.ctx
         plan.fit_ctx = plan.ctx
-        plan.reasoning = "off" if plan.model.supports_thinking else "auto"
+        plan.reasoning = "off"
+        plan.reasoning_budget = 0
+        if plan.model.reasoning_effort_levels:
+            plan.reasoning_effort = plan.model.reasoning_effort_levels[0]
         plan.spec_type = "none"
-        if not plan.model.is_loyal:
+        if not plan.model.is_loyal and not plan.model.embedded_sampling:
             plan.sampling = {k: v for k, v in presets.get("chat", {}).items() if k != "label"}
     elif p == "B":
         plan.profile_label = "Codigo"
@@ -174,14 +178,18 @@ def apply_quick_profile(si: SystemInfo, plan: LaunchPlan, compat: Dict[str, Any]
             print(c_yellow(f"  [AVISO] {new_ctx} tokens superan la VRAM libre de {cur_dev.device_id}; se usara modo hibrido (--fit)."))
     elif p == "D":
         plan.profile_label = "Razonamiento"
-        if plan.model.supports_thinking:
-            b = input("  Limite tokens thinking (Enter = 1024, 0 = sin limite): ").strip()
-            if b == "0":
-                plan.reasoning, plan.reasoning_budget = "on", -1
-            else:
-                plan.reasoning, plan.reasoning_budget = "budget", int(b) if b.isdigit() and int(b) > 0 else 1024
+        b = input("  Limite tokens thinking (Enter = 1024, 0 = sin limite): ").strip()
+        if b == "0":
+            plan.reasoning, plan.reasoning_budget = "on", -1
         else:
-            print(c_dim("  (Este modelo no indica soporte nativo de <think>.)"))
+            plan.reasoning, plan.reasoning_budget = "budget", int(b) if b.isdigit() and int(b) > 0 else 1024
+        if plan.model.reasoning_effort_levels:
+            lvls = plan.model.reasoning_effort_levels
+            def_e = plan.model.reasoning_default_effort or lvls[-1]
+            ev = input(f"  Nivel reasoning_effort ({'/'.join(lvls)}, Enter={def_e}): ").strip().lower()
+            plan.reasoning_effort = ev if ev in lvls else def_e
+        elif not plan.model.supports_thinking:
+            print(c_dim("  (Este modelo no anuncia soporte de thinking en su plantilla; se aplicara el flag igualmente.)"))
     elif p == "E":
         plan.profile_label = "Ahorro memoria"
         plan.ctx, plan.fit_ctx, plan.kv_type, plan.flash_attn, plan.cache_ram_mib = 2048, 2048, "q4_0", "on", 0
@@ -221,7 +229,8 @@ def run_advanced_editor(si: SystemInfo, plan: LaunchPlan, all_models: List[Model
         print(f"  [4] Batch / uBatch   : -b {plan.batch_size} -ub {plan.ubatch_size}")
         print(f"  [5] Hilos CPU        : -t {plan.threads} -tb {plan.threads_batch} (fisicos: {si.physical_cores})")
         print(f"  [6] Carga / Slots    : -lm {plan.load_mode} | -np {plan.parallel} | -cram {plan.cache_ram_mib}M | reuse={plan.cache_reuse}")
-        print(f"  [7] Thinking         : {plan.reasoning} (off / budget / on) | budget={plan.reasoning_budget}")
+        ef_lbl = f" | effort={plan.reasoning_effort}" if plan.reasoning_effort else ""
+        print(f"  [7] Thinking         : {plan.reasoning} (off / budget / on) | budget={plan.reasoning_budget}{ef_lbl}")
         print(f"  [8] Muestreo         : {plan.sampling or '(por defecto del modelo)'}")
         d_avail = Path(plan.model.draft_path).name if plan.model.draft_path else (auto_draft.rel_path if auto_draft else "")
         d_lbl = Path(plan.draft_model_path).name if plan.draft_model_path else (f"disponible: {d_avail}" if d_avail else "ninguno")
@@ -279,10 +288,22 @@ def run_advanced_editor(si: SystemInfo, plan: LaunchPlan, all_models: List[Model
             if ru.isdigit(): plan.cache_reuse = int(ru)
         elif k == "7":
             th = input("  Thinking (off/budget/on): ").strip().lower()
-            if th in ("off", "budget", "on"): plan.reasoning = th
+            if th in ("off", "budget", "on"):
+                plan.reasoning = th
+                if th == "off":
+                    plan.reasoning_budget = 0
+                    if plan.model.reasoning_effort_levels:
+                        plan.reasoning_effort = plan.model.reasoning_effort_levels[0]
+                elif th == "on":
+                    plan.reasoning_budget = -1
             if plan.reasoning == "budget":
                 bg = input(f"  Budget tokens (Enter={plan.reasoning_budget if plan.reasoning_budget > 0 else 512}): ").strip()
                 plan.reasoning_budget = int(bg) if bg.isdigit() and int(bg) > 0 else 512
+            if plan.model.reasoning_effort_levels:
+                lvls = plan.model.reasoning_effort_levels
+                ev = input(f"  reasoning_effort ({'/'.join(lvls)}, Enter={plan.reasoning_effort or lvls[0]}): ").strip().lower()
+                if ev in lvls:
+                    plan.reasoning_effort = ev
         elif k == "8":
             for sk in ("temp", "top_p", "top_k", "min_p", "presence_penalty"):
                 val = input(f"  {sk} (Enter=mantener {plan.sampling.get(sk, 'unset')}): ").strip()

@@ -75,13 +75,15 @@ def build_command(si: SystemInfo, plan: LaunchPlan) -> Tuple[Optional[List[str]]
         cmd += ["-ctk", plan.kv_type, "-ctv", plan.kv_type]
 
     if plan.mode != "router":
-        if plan.model.supports_thinking:
+        if plan.model.supports_thinking or plan.reasoning != "auto":
             if plan.reasoning == "off":
-                cmd += ["--reasoning", "off"]
+                cmd += ["--reasoning", "off", "--reasoning-budget", "0"]
             elif plan.reasoning == "on":
                 cmd += ["--reasoning", "on"]
             elif plan.reasoning == "budget":
                 cmd += ["--reasoning", "on", "--reasoning-budget", str(plan.reasoning_budget if plan.reasoning_budget > 0 else 512)]
+            if plan.reasoning_effort:
+                cmd += ["--reasoning-effort", plan.reasoning_effort]
         if plan.draft_model_path:
             cmd += ["-md", plan.draft_model_path, "-ngld", plan.draft_ngl]
         if plan.spec_type and plan.spec_type != "none":
@@ -166,9 +168,10 @@ def print_plan_summary(plan: LaunchPlan) -> None:
     moe_txt = f" | ncmoe={plan.n_cpu_moe}" if plan.n_cpu_moe > 0 else ""
     srv_txt = f" | np={plan.parallel} cram={plan.cache_ram_mib}M" if plan.mode in ("browser", "router") else ""
     print(f"  Ajustes     : ngl={plan.ngl}{moe_txt} | ctx={plan.ctx} | kv={plan.kv_type} | fa={plan.flash_attn} | -t {plan.threads}/{plan.threads_batch} | lm={plan.load_mode}{srv_txt}")
-    if plan.model.supports_thinking and plan.mode != "router":
+    if plan.mode != "router" and (plan.model.supports_thinking or plan.reasoning != "auto" or plan.reasoning_effort):
         th = f"budget {plan.reasoning_budget}" if plan.reasoning == "budget" else plan.reasoning
-        print(f"  Thinking    : {th}")
+        ef = f" | effort={plan.reasoning_effort}" if plan.reasoning_effort else ""
+        print(f"  Thinking    : {th}{ef}")
     if plan.mode != "router" and (plan.spec_type != "none" or plan.draft_model_path):
         dr_txt = f" | draft={os.path.basename(plan.draft_model_path)}" if plan.draft_model_path else ""
         print(f"  Especulativo: {plan.spec_type}{dr_txt}")

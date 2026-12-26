@@ -13,7 +13,7 @@ _PERSIST_FIELDS = (
     "mode", "profile_label", "ngl", "n_cpu_moe", "fit_target_mib", "ctx",
     "kv_type", "flash_attn", "batch_size", "ubatch_size", "threads",
     "threads_batch", "load_mode", "parallel", "cache_ram_mib", "cache_reuse",
-    "reasoning", "reasoning_budget", "sampling", "spec_type", "use_mmproj",
+    "reasoning", "reasoning_budget", "reasoning_effort", "sampling", "spec_type", "use_mmproj",
     "host", "port", "open_browser", "extra_args",
 )
 
@@ -50,3 +50,7 @@ def apply_preset(plan: LaunchPlan, preset: Dict[str, Any]) -> None:
     for key in _PERSIST_FIELDS:
         if key in preset:
             setattr(plan, key, preset[key])
+    if plan.reasoning_effort and plan.model.reasoning_effort_levels and plan.reasoning_effort not in plan.model.reasoning_effort_levels:
+        plan.reasoning_effort = plan.model.reasoning_effort_levels[0]
+    elif plan.reasoning_effort and not plan.model.reasoning_effort_levels:
+        plan.reasoning_effort = ""
