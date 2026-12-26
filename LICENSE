@@ -1,44 +1,43 @@
-Licencia MIT Personalizada (con restriccion para grandes empresas de IA)
-Customized MIT-Derived License (No Big-AI Corporations / No Large-Scale AI Training)
+Licencia Personalizada de Uso Libre No Comercial (derivada de MIT)
+Custom Non-Commercial Free-Use License (MIT-Derived, No Commercial Sale/Modification)
 
 Copyright (c) 2026 Meliodas-96
 
-Nota: Esta licencia esta basada en la licencia MIT, pero incluye una restriccion
-adicional. Por tanto, es una licencia personalizada de codigo visible (no es una
-licencia MIT estandar certificada por la OSI).
+Nota: Esta licencia toma como base la estructura de aviso de copyright y
+exencion de garantias de MIT, pero NO es una licencia MIT estandar certificada
+por la OSI. Es una licencia personalizada de codigo visible.
 
 -------------------------------------------------------------------------------
 ENGLISH VERSION
 -------------------------------------------------------------------------------
 
-Permission is hereby granted, free of charge, to any person or eligible entity
-obtaining a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including without
-limitation the rights to use, copy, modify, merge, publish, distribute,
-sublicense, and/or sell copies of the Software, subject to the following
-conditions:
+1. Free Personal Use:
+   Any individual person (students, hobbyists, educators, and regular users)
+   is granted permission, free of charge, to download, run, and use this
+   Software for personal, educational, and non-commercial purposes, provided
+   that this copyright notice and permission notice remain intact.
 
-1. Attribution:
-   The above copyright notice and this permission notice shall be included in
-   all copies or substantial portions of the Software.
-
-2. Exclusion of Large AI Corporations and Large-Scale AI Systems:
+2. Restrictions (No Sale, No Commercial Use, No Unauthorized Modification):
    Without prior explicit written permission from the copyright holder
-   (Meliodas-96), the Software may NOT be used, copied, modified, merged,
-   published, distributed, sublicensed, integrated, scraped, or otherwise
-   exploited by:
-     (a) Large technology or artificial intelligence corporations, foundation
-         model providers, or their subsidiaries and affiliates (entities with
-         significant commercial scale developing, hosting, or monetizing
-         frontier or large-scale AI models/services); or
-     (b) Any automated pipeline, dataset, or service whose purpose is to train,
-         fine-tune, distill, benchmark commercially, or feed large-scale
-         proprietary artificial intelligence models or commercial AI products.
+   (Meliodas-96):
+     (a) NO company, corporation, business, or commercial entity may sell,
+         resell, rent, lease, sublicense, commercialize, modify, alter,
+         rebrand, fork for redistribution, or redistribute this Software or
+         any derivative work based on it. Companies may only use the Software
+         as-is internally for non-commercial evaluation unless written
+         permission is granted.
+     (b) NO individual or entity may sell this Software, charge money for
+         access to it, bundle it into a paid product or service, or claim
+         authorship of it.
+     (c) Any use beyond free, unmodified personal/non-commercial use —
+         including modifications for redistribution, commercial integration,
+         licensing, or corporate use — requires contacting Meliodas-96 first
+         to request written authorization.
 
-   Individuals, students, educators, independent developers, hobbyists,
-   open-source contributors, non-profit organizations, public educational
-   institutions, and small independent teams are expressly permitted to use,
-   study, modify, and share this Software under the terms above.
+3. Contact & Support:
+   For permissions or licensing inquiries, or if you encounter a bug, issue,
+   or have a suggestion, please open an Issue on GitHub:
+   https://github.com/Meliodas-96/Portable-AI-USB/issues
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
@@ -52,14 +51,16 @@ SOFTWARE.
 RESUMEN EN ESPANOL (el texto legal de arriba prevalece)
 -------------------------------------------------------------------------------
 
-Se permite gratuitamente a personas individuales, estudiantes, educadores,
-desarrolladores independientes, proyectos de codigo abierto, ONG y equipos
-pequenos usar, copiar, modificar, distribuir y compartir este software, siempre
-que se conserve el aviso de copyright y esta licencia.
-
-NO esta permitido, sin autorizacion previa por escrito de Meliodas-96, el uso,
-redistribucion, integracion, scraping ni entrenamiento/ajuste de modelos por
-parte de grandes empresas tecnologicas o de IA (ni sus filiales o plataformas
-comerciales de IA a gran escala).
+- Cualquier persona normal puede descargar y usar este software GRATIS para
+  uso personal, educativo y no comercial, conservando este aviso de copyright.
+- NO se permite venderlo, cobrar por el, integrarlo en productos/servicios de
+  pago ni atribuirse su autoria.
+- Ninguna empresa puede venderlo, modificarlo, cambiarlo, sublicenciarlo ni
+  redistribuir versiones alteradas. Solo puede usarlo tal cual salvo que
+  obtenga autorizacion previa por escrito.
+- Para cualquier otro uso (modificaciones para redistribuir, uso comercial,
+  licencias de empresa, etc.), contacta antes con Meliodas-96 abriendo un
+  Issue en: https://github.com/Meliodas-96/Portable-AI-USB/issues
+- Si encuentras algun fallo o mejora, abrir un Issue en GitHub ayuda mucho.
 
 El software se entrega "TAL CUAL", sin garantias de ningun tipo.

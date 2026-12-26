@@ -118,6 +118,16 @@ python3 launcher.py --model qwen --mode browser --dry-run
 - En **Linux sin GPU**, `llama-cli`/`llama-server` no necesitan `libvulkan.so.1` para correr en CPU; solo las librerías estándar (`libgomp1`, `libssl3`, `libstdc++6`).
 - Los perfiles de benchmark (`config/profiles/*.json`), los binarios de `bin/` y los modelos de `modelos/` quedan ignorados por [.gitignore](.gitignore).
 
+## ¿Problemas o sugerencias?
+
+Si encuentras cualquier fallo, incompatibilidad con tu gráfica/sistema o tienes una idea de mejora, abrir un **Issue** ayuda muchísimo:
+- https://github.com/Meliodas-96/Portable-AI-USB/issues
+
+Si es un error, incluir tu sistema operativo, el tipo de GPU/CPU y la salida de `python3 launcher.py --check-env` o `--inspect` (revisando antes no incluir rutas o datos personales) agiliza mucho la solución.
+
 ## Licencia
 
-Distribuido bajo una **Licencia MIT Personalizada** ([LICENSE](LICENSE)): libre para personas individuales, estudiantes, desarrolladores independientes, comunidad open-source, ONG y equipos pequeños, con restricción expresa de uso, redistribución o entrenamiento por parte de grandes empresas de IA sin autorización previa por escrito de `Meliodas-96`.
+Distribuido bajo una **Licencia Personalizada de Uso Libre No Comercial** ([LICENSE](LICENSE), derivada de la estructura de MIT):
+- **Cualquier persona** puede usarlo **gratis** para uso personal y educativo (no para venderlo ni cobrar por él).
+- **Ninguna empresa** puede venderlo, modificarlo, cambiarlo ni redistribuir versiones alteradas; solo usarlo tal cual sin fines comerciales.
+- Para cualquier otro uso (modificar para redistribuir, uso comercial, acuerdos, etc.), contacta antes con `Meliodas-96` a través de un Issue en GitHub.
