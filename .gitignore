@@ -1,17 +1,35 @@
-# Binarios de llama.cpp (descargar desde Releases oficiales)
-bin/
+# Estructura de bin/ (binarios pesados ignorados, carpetas conservadas)
+bin/*
+!bin/LEEME.md
+!bin/win/
+bin/win/*
+!bin/win/.gitkeep
+!bin/win-cuda/
+bin/win-cuda/*
+!bin/win-cuda/.gitkeep
+!bin/linux/
+bin/linux/*
+!bin/linux/.gitkeep
+!bin/linux-cuda/
+bin/linux-cuda/*
+!bin/linux-cuda/.gitkeep
 
-# Modelos GGUF y caches de descarga (archivos muy pesados)
-modelos/
+# Estructura de modelos/ (pesos .gguf y descargas ignorados, carpeta conservada)
+modelos/*
+!modelos/.gitkeep
+!modelos/LEEME.md
+
+# Perfiles locales y benchmarks por PC (datos locales ignorados, carpeta conservada)
+config/profiles/*
+!config/profiles/.gitkeep
+
+# Logs y caches
+logs/
+*.log
+.huggingface/
 *.gguf
 *.bin
 *.safetensors
-.huggingface/
-
-# Perfiles locales y benchmarks especificos de cada PC (contienen hostname/hardware)
-config/profiles/
-logs/
-*.log
 
 # Entornos virtuales y cache de Python
 .venv/
