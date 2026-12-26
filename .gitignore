@@ -19,13 +19,15 @@ modelos/*
 !modelos/.gitkeep
 !modelos/LEEME.md
 
-# Perfiles locales y benchmarks por PC (datos locales ignorados, carpeta conservada)
+# Perfiles locales, presets de usuario y logs
 config/profiles/*
 !config/profiles/.gitkeep
-
-# Logs y caches
+config/presets/*
+!config/presets/.gitkeep
 logs/
 *.log
+
+# Caches y archivos pesados
 .huggingface/
 *.gguf
 *.bin
