@@ -23,6 +23,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import zipfile
 import threading
 import time
 import urllib.request
@@ -350,15 +351,19 @@ def _find_exec_in_tree(root: Path, name: str) -> Optional[Path]:
 
 
 def _prepare_linux_tarball(backend_name: str, src_dir: Path) -> Optional[Path]:
-    tarballs = sorted(src_dir.glob("*.tar.gz")) + sorted(src_dir.glob("*.tgz"))
+    tarballs = sorted(list(src_dir.glob("*.tar.gz")) + list(src_dir.glob("*.tgz")))
     if not tarballs:
         # Quizas ya vienen binarios sin comprimir
         cli = _find_exec_in_tree(src_dir, "llama-cli")
         return cli.parent if cli else None
 
-    tar_path = tarballs[0]
-    st = tar_path.stat()
-    stamp = f"{tar_path.name}|{st.st_size}|{int(st.st_mtime)}"
+    stamp_parts = []
+    total_bytes = 0
+    for tp in tarballs:
+        st = tp.stat()
+        stamp_parts.append(f"{tp.name}|{st.st_size}|{int(st.st_mtime)}")
+        total_bytes += st.st_size
+    stamp = ";".join(stamp_parts)
     extract_root = TMP_LINUX_ROOT / backend_name
     stamp_file = extract_root / ".stamp"
 
@@ -371,29 +376,34 @@ def _prepare_linux_tarball(backend_name: str, src_dir: Path) -> Optional[Path]:
         except Exception:
             pass
 
-    # Comprobar espacio libre en /tmp (aprox. 5x el tamaño comprimido o min 256 MB)
-    needed_gib = max(0.25, (st.st_size / (1024 ** 3)) * 5.0)
+    # Comprobar espacio libre en /tmp (aprox. 3.5x el tamaño comprimido o min 256 MB)
+    needed_gib = max(0.25, (total_bytes / (1024 ** 3)) * 3.5)
     free_gib = _dir_free_gib(TMP_LINUX_ROOT.parent)
     if free_gib > 0 and free_gib < needed_gib:
         print(c_red(f"[!] Poco espacio en /tmp ({free_gib:.2f} GB libres; se necesitan ~{needed_gib:.2f} GB)."))
         return None
 
-    print(c_cyan(f"Descomprimiendo binarios [{backend_name}] en {extract_root}..."))
+    print(c_cyan(f"Descomprimiendo binarios [{backend_name}] ({len(tarballs)} archivo/s) en {extract_root}..."))
     try:
         if extract_root.exists():
             shutil.rmtree(extract_root)
         extract_root.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(tar_path, "r:*") as tf:
-            # Extraccion segura evitando rutas absolutas / path traversal
-            base_resolved = extract_root.resolve()
-            for member in tf.getmembers():
-                target = (extract_root / member.name).resolve()
-                if not str(target).startswith(str(base_resolved)):
-                    raise ValueError(f"Ruta insegura en archivo comprimido: {member.name}")
-            tf.extractall(extract_root)
+        base_resolved = extract_root.resolve()
+        for tp in tarballs:
+            with tarfile.open(tp, "r:*") as tf:
+                for member in tf.getmembers():
+                    mpath = Path(member.name)
+                    if mpath.is_absolute() or ".." in mpath.parts:
+                        raise ValueError(f"Ruta insegura en archivo comprimido: {member.name}")
+                    target = (extract_root / member.name).resolve()
+                    try:
+                        target.relative_to(base_resolved)
+                    except ValueError:
+                        raise ValueError(f"Ruta insegura en archivo comprimido: {member.name}")
+                tf.extractall(extract_root)
         cli = _find_exec_in_tree(extract_root, "llama-cli")
         if not cli:
-            print(c_red(f"[!] No se encontro llama-cli dentro de {tar_path.name}."))
+            print(c_red(f"[!] No se encontro llama-cli dentro de los archivos de {src_dir.name}."))
             return None
         bdir = cli.parent
         for exe_name in ("llama-cli", "llama-server", "llama-bench", "llama-fit-params"):
@@ -401,7 +411,7 @@ def _prepare_linux_tarball(backend_name: str, src_dir: Path) -> Optional[Path]:
         stamp_file.write_text(stamp, encoding="utf-8")
         return bdir
     except Exception as exc:
-        print(c_red(f"[!] Error al descomprimir {tar_path.name}: {exc}"))
+        print(c_red(f"[!] Error al descomprimir binarios de {backend_name}: {exc}"))
         return None
 
 
@@ -2069,6 +2079,327 @@ def ensure_venv_and_deps(force_venv: bool = False, check_only: bool = False) -> 
 
 
 # ---------------------------------------------------------------------------
+# Descarga y organizacion portable de binarios llama.cpp (dentro de bin/)
+# ---------------------------------------------------------------------------
+
+LLAMA_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=20"
+TARGET_META = {
+    "win": ("Windows Vulkan", BIN_DIR / "win", "zip"),
+    "win-cuda": ("Windows NVIDIA CUDA", BIN_DIR / "win-cuda", "zip"),
+    "linux": ("Linux Vulkan", BIN_DIR / "linux", "tar"),
+    "linux-cuda": ("Linux NVIDIA CUDA", BIN_DIR / "linux-cuda", "tar"),
+}
+
+
+def _host_arch_tag() -> str:
+    m = platform.machine().lower()
+    if m in ("aarch64", "arm64"):
+        return "arm64"
+    return "x64"
+
+
+def _has_nvidia_gpu_hint() -> bool:
+    """Comprobacion rapida antes de que existan binarios de llama.cpp."""
+    if shutil.which("nvidia-smi"):
+        out = _run_capture(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], timeout=5)
+        if out.strip():
+            return True
+    return False
+
+
+def _fetch_latest_llama_release() -> Tuple[str, List[Dict[str, Any]]]:
+    req = urllib.request.Request(
+        LLAMA_RELEASES_API,
+        headers={"User-Agent": "Portable-AI-USB", "Accept": "application/vnd.github+json"},
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        releases = json.loads(resp.read().decode("utf-8"))
+    for rel in releases:
+        assets = rel.get("assets", [])
+        if any("bin-win-vulkan-x64.zip" in a.get("name", "") for a in assets):
+            return str(rel.get("tag_name", "unknown")), assets
+    raise RuntimeError("No se encontro una release de llama.cpp con binarios precompilados.")
+
+
+def _pick_cuda_pair(
+    assets: List[Dict[str, Any]],
+    llama_pat: str,
+    cudart_pat: str,
+) -> List[Dict[str, Any]]:
+    llama_matches: List[Tuple[str, Dict[str, Any]]] = []
+    cudart_map: Dict[str, Dict[str, Any]] = {}
+    for a in assets:
+        name = a.get("name", "")
+        ml = re.match(llama_pat, name)
+        if ml:
+            llama_matches.append((ml.group(1), a))
+        mc = re.match(cudart_pat, name)
+        if mc:
+            cudart_map[mc.group(1)] = a
+    if not llama_matches:
+        return []
+    # Preferir CUDA 12.x por compatibilidad amplia con drivers; si no, la mas alta disponible
+    cuda12 = [item for item in llama_matches if item[0].startswith("12.")]
+    chosen_pool = sorted(cuda12 if cuda12 else llama_matches, key=lambda x: tuple(int(p) for p in x[0].split(".")), reverse=True)
+    for ver, la in chosen_pool:
+        if ver in cudart_map:
+            return [la, cudart_map[ver]]
+    return [chosen_pool[0][1]]
+
+
+def resolve_release_assets(assets: List[Dict[str, Any]], target: str) -> List[Dict[str, Any]]:
+    arch = _host_arch_tag()
+    if target == "win":
+        return [a for a in assets if re.match(r"^llama-b\d+-bin-win-vulkan-x64\.zip$", a.get("name", ""))][:1]
+    if target == "win-cuda":
+        return _pick_cuda_pair(
+            assets,
+            r"^llama-b\d+-bin-win-cuda-(\d+\.\d+)-x64\.zip$",
+            r"^cudart-llama-bin-win-cuda-(\d+\.\d+)-x64\.zip$",
+        )
+    if target == "linux":
+        return [a for a in assets if re.match(rf"^llama-b\d+-bin-ubuntu-vulkan-{arch}\.tar\.gz$", a.get("name", ""))][:1]
+    if target == "linux-cuda":
+        return _pick_cuda_pair(
+            assets,
+            rf"^llama-b\d+-bin-ubuntu-cuda-(\d+\.\d+)-{arch}\.tar\.gz$",
+            rf"^cudart-llama-b\d+-bin-ubuntu-cuda-(\d+\.\d+)-{arch}\.tar\.gz$",
+        )
+    return []
+
+
+def _download_file(url: str, dest: Path, expected_size: int = 0) -> None:
+    part = dest.with_suffix(dest.suffix + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": "Portable-AI-USB"})
+    downloaded = 0
+    last_print = 0.0
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, part.open("wb") as out_f:
+            total = expected_size or int(resp.headers.get("Content-Length") or 0)
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+                downloaded += len(chunk)
+                now = time.time()
+                if now - last_print >= 0.25 or (total and downloaded >= total):
+                    mb = downloaded / 1048576.0
+                    if total > 0:
+                        tmb = total / 1048576.0
+                        pct = (downloaded / total) * 100.0
+                        sys.stdout.write(f"\r    Descargando {dest.name}: {mb:6.1f} / {tmb:6.1f} MB ({pct:5.1f}%)")
+                    else:
+                        sys.stdout.write(f"\r    Descargando {dest.name}: {mb:6.1f} MB")
+                    sys.stdout.flush()
+                    last_print = now
+        print()
+        part.replace(dest)
+    except Exception:
+        if part.exists():
+            try:
+                part.unlink()
+            except Exception:
+                pass
+        raise
+
+
+def _extract_zip_flat(zip_path: Path, dest_dir: Path) -> None:
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+        for info in infos:
+            norm = info.filename.replace("\\", "/")
+            p = Path(norm)
+            if p.is_absolute() or ".." in p.parts or re.match(r"^[A-Za-z]:", norm):
+                raise ValueError(f"Ruta insegura en ZIP: {info.filename}")
+        # Si todo viene dentro de una sola carpeta raiz segura, aplanar
+        top_dirs = {Path(i.filename.replace("\\", "/")).parts[0] for i in infos if len(Path(i.filename.replace("\\", "/")).parts) > 1}
+        has_root_files = any(len(Path(i.filename.replace("\\", "/")).parts) == 1 for i in infos)
+        strip_prefix = ""
+        if len(top_dirs) == 1 and not has_root_files:
+            sole = next(iter(top_dirs))
+            if sole not in (".", ".."):
+                strip_prefix = sole + "/"
+
+        for info in infos:
+            rel_name = info.filename.replace("\\", "/")
+            if strip_prefix and rel_name.startswith(strip_prefix):
+                rel_name = rel_name[len(strip_prefix):]
+            if not rel_name:
+                continue
+            target = (dest_dir / rel_name).resolve()
+            try:
+                target.relative_to(dest_resolved)
+            except ValueError:
+                raise ValueError(f"Ruta insegura en ZIP: {info.filename}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+
+def _install_target(tag: str, target: str, assets: List[Dict[str, Any]]) -> bool:
+    label, dest_dir, kind = TARGET_META[target]
+    chosen = resolve_release_assets(assets, target)
+    if not chosen:
+        print(c_yellow(f"[!] No se encontraron paquetes para '{target}' en la release {tag}."))
+        return False
+
+    total_bytes = sum(int(a.get("size", 0)) for a in chosen)
+    total_mb = total_bytes / 1048576.0
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    needed_gib = (total_bytes / (1024 ** 3)) * (2.6 if kind == "zip" else 1.2)
+    free_gib = _dir_free_gib(dest_dir)
+    if free_gib > 0 and free_gib < needed_gib:
+        print(c_red(f"[!] Poco espacio en {dest_dir} ({free_gib:.2f} GiB libres; se necesitan ~{needed_gib:.2f} GiB)."))
+        return False
+
+    print(c_cyan(f"\n[*] Preparando {label} ({tag}, {total_mb:.1f} MB) -> {dest_dir}"))
+
+    if kind == "zip":
+        stage_dir = dest_dir.parent / f".{dest_dir.name}.staging"
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir)
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            for a in chosen:
+                zpath = stage_dir / a["name"]
+                _download_file(a["browser_download_url"], zpath, int(a.get("size", 0)))
+                print(f"    Extrayendo {a['name']}...")
+                _extract_zip_flat(zpath, stage_dir)
+                zpath.unlink()
+            if not (stage_dir / "llama-cli.exe").is_file() and not (stage_dir / "llama-server.exe").is_file():
+                raise RuntimeError("No se encontro llama-cli.exe tras extraer.")
+            # Limpiar binarios viejos preservando .gitkeep
+            for old in list(dest_dir.iterdir()):
+                if old.name == ".gitkeep":
+                    continue
+                if old.is_dir():
+                    shutil.rmtree(old)
+                else:
+                    old.unlink()
+            for item in list(stage_dir.iterdir()):
+                shutil.move(str(item), str(dest_dir / item.name))
+            (dest_dir / ".version.json").write_text(
+                json.dumps(
+                    {"tag": tag, "assets": [a["name"] for a in chosen], "date": time.strftime("%Y-%m-%d %H:%M")},
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            print(c_green(f"[OK] {label} listo en {dest_dir}"))
+            return True
+        except Exception as exc:
+            print(c_red(f"[!] Error instalando {label}: {exc}"))
+            return False
+        finally:
+            if stage_dir.exists():
+                shutil.rmtree(stage_dir, ignore_errors=True)
+    else:
+        # Linux: mantener los .tar.gz dentro de bin/linux* (compatible con USB exFAT)
+        downloaded_names = []
+        try:
+            for a in chosen:
+                tpath = dest_dir / a["name"]
+                _download_file(a["browser_download_url"], tpath, int(a.get("size", 0)))
+                downloaded_names.append(a["name"])
+            # Eliminar tarballs antiguos solo tras completar la descarga nueva
+            for old in list(dest_dir.iterdir()):
+                if old.name == ".gitkeep" or old.name in downloaded_names or old.name == ".version.json":
+                    continue
+                if old.name.endswith((".tar.gz", ".tgz")):
+                    old.unlink()
+            (dest_dir / ".version.json").write_text(
+                json.dumps(
+                    {"tag": tag, "assets": downloaded_names, "date": time.strftime("%Y-%m-%d %H:%M")},
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            print(c_green(f"[OK] {label} guardado en {dest_dir} (se extrae en /tmp al arrancar)"))
+            return True
+        except Exception as exc:
+            print(c_red(f"[!] Error instalando {label}: {exc}"))
+            return False
+
+
+def _choose_setup_targets_interactive() -> List[str]:
+    has_nv = _has_nvidia_gpu_hint()
+    if IS_WINDOWS:
+        rec = ["win", "win-cuda"] if has_nv else ["win"]
+        rec_lbl = "Windows Vulkan + CUDA" if has_nv else "Windows Vulkan (compatible GPU/CPU)"
+    else:
+        rec = ["linux", "linux-cuda"] if has_nv else ["linux"]
+        rec_lbl = "Linux Vulkan + CUDA" if has_nv else "Linux Vulkan (compatible GPU/CPU)"
+
+    print("\n" + c_cyan("=" * 64))
+    print(c_cyan("  DESCARGA PORTABLE DE BINARIOS LLAMA.CPP (solo dentro de bin/)"))
+    print(c_cyan("=" * 64))
+    print("  No se instala nada en el sistema; todo queda organizado en bin/.")
+    print()
+    print(c_green(f"[Enter] Recomendado para este equipo -> {rec_lbl}"))
+    print("[1]     Solo Vulkan (ligero, ~28-30 MB; AMD/Intel/NVIDIA/CPU)")
+    print("[2]     Solo CUDA (NVIDIA, ~750-800 MB)")
+    print("[3]     Pack USB Windows + Linux (win, win-cuda, linux)")
+    print("[4]     Pack USB completo (win, win-cuda, linux, linux-cuda)")
+    print("[5]     Elegir manualmente (ej: win,linux)")
+    print("[0]     Cancelar")
+
+    ch = input("\nElige opcion: ").strip()
+    if ch == "":
+        return rec
+    if ch == "1":
+        return ["win"] if IS_WINDOWS else ["linux"]
+    if ch == "2":
+        return ["win-cuda"] if IS_WINDOWS else ["linux-cuda"]
+    if ch == "3":
+        return ["win", "win-cuda", "linux"]
+    if ch == "4":
+        return ["win", "win-cuda", "linux", "linux-cuda"]
+    if ch == "5":
+        raw = input("Carpetas separadas por coma (win, win-cuda, linux, linux-cuda): ").strip().lower()
+        return [t.strip() for t in raw.split(",") if t.strip() in TARGET_META]
+    return []
+
+
+def run_binary_setup(targets: Optional[List[str]] = None, dry_run: bool = False) -> int:
+    if targets is None:
+        targets = _choose_setup_targets_interactive()
+    if not targets:
+        print("Descarga cancelada.")
+        return 1
+
+    print(c_cyan("\n[*] Consultando ultima release oficial de ggml-org/llama.cpp..."))
+    try:
+        tag, assets = _fetch_latest_llama_release()
+    except Exception as exc:
+        print(c_red(f"[!] No se pudo consultar GitHub Releases ({exc}). Revisa tu conexion."))
+        return 1
+
+    print(c_green(f"[OK] Release detectada: {tag}"))
+    if dry_run:
+        for t in targets:
+            label, dest_dir, _kind = TARGET_META[t]
+            chosen = resolve_release_assets(assets, t)
+            print(f"\n  [{t}] {label} -> {dest_dir}")
+            for a in chosen:
+                print(f"    - {a['name']} ({a.get('size', 0)/1048576:.1f} MB)")
+            if not chosen:
+                print("    (sin paquetes coincidentes)")
+        return 0
+
+    ok_any = False
+    for t in targets:
+        if t not in TARGET_META:
+            print(c_yellow(f"[!] Objetivo desconocido: {t}"))
+            continue
+        if _install_target(tag, t, assets):
+            ok_any = True
+    return 0 if ok_any else 1
+
+
+# ---------------------------------------------------------------------------
 # Entrada principal
 # ---------------------------------------------------------------------------
 
@@ -2079,6 +2410,9 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--json", action="store_true", help="Con --inspect, salida en JSON")
     ap.add_argument("--check-env", action="store_true", help="Verificar Python, venv y requirements.txt sin arrancar")
     ap.add_argument("--force-venv", action="store_true", help="Crear/usar venv aunque requirements.txt este vacio")
+    ap.add_argument("--setup", action="store_true", help="Descargar o actualizar binarios portables de llama.cpp dentro de bin/")
+    ap.add_argument("--setup-targets", type=str, default=None, help="Con --setup: win,win-cuda,linux,linux-cuda")
+    ap.add_argument("--setup-dry-run", action="store_true", help="Con --setup: mostrar que se descargaria sin bajar nada")
     ap.add_argument("--dry-run", action="store_true", help="Mostrar comando final sin ejecutar llama.cpp")
     ap.add_argument("--model", type=str, default=None, help="Indice o subcadena del modelo")
     ap.add_argument("--mode", choices=["browser", "cli"], default=None, help="Modo directo")
@@ -2091,18 +2425,35 @@ def main() -> int:
     env_rc = ensure_venv_and_deps(force_venv=args.force_venv, check_only=args.check_env)
     if env_rc is not None:
         return env_rc
+
+    if args.setup or args.setup_dry_run:
+        tlist = None
+        if args.setup_targets:
+            tlist = [t.strip().lower() for t in args.setup_targets.split(",") if t.strip()]
+        elif args.setup_dry_run:
+            tlist = ["win", "win-cuda", "linux", "linux-cuda"]
+        return run_binary_setup(targets=tlist, dry_run=args.setup_dry_run)
+
     compat = load_compat()
     sys_info = detect_system()
 
     if not sys_info.backends:
-        print(c_red("\n[!] No se encontraron binarios de llama.cpp en 'bin/'."))
-        print("    Windows: bin\\win-cuda\\ o bin\\win\\")
-        print("    Linux  : bin/linux/*.tar.gz (o bin/linux-cuda/)")
-        return 1
+        print(c_yellow("\n[!] No se encontraron binarios de llama.cpp en 'bin/'."))
+        if sys.stdin.isatty() and not args.inspect:
+            rc_setup = run_binary_setup()
+            if rc_setup != 0:
+                return rc_setup
+            sys_info = detect_system()
+        if not sys_info.backends:
+            print("    Ejecuta: python3 launcher.py --setup")
+            return 1
 
     models = scan_models(compat)
     if not models:
-        print(c_red(f"\n[!] No hay archivos .gguf en '{MODELS_DIR}'."))
+        print(c_yellow(f"\n[!] Los binarios estan listos, pero aun no hay modelos .gguf en '{MODELS_DIR}'."))
+        print("    1. Descarga un modelo en formato .gguf (p. ej. desde Hugging Face).")
+        print(f"    2. Copialo dentro de '{MODELS_DIR}' (consulta modelos/LEEME.md).")
+        print("    3. Vuelve a ejecutar iniciar-win.bat o ./lanzar-linux.sh.")
         return 1
 
     machine_id = compute_machine_id(sys_info)
