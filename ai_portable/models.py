@@ -120,6 +120,9 @@ class ModelInfo:
     embedded_sampling: Dict[str, Any] = field(default_factory=dict)
     mmproj_path: Optional[str] = None
     mmproj_size_gib: float = 0.0
+    draft_path: Optional[str] = None
+    draft_size_gib: float = 0.0
+    draft_kind: str = ""
     parse_error: str = ""
 
     @property

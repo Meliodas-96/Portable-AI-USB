@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from ai_portable import bins, core, gguf, models, planner, presets, runner
+from ai_portable import bins, core, gguf, hf, models, planner, presets, runner
 
 
 def _make_sys(free_vram_gib: float = 15.0, free_ram_gib: float = 24.0, is_usb: bool = True) -> models.SystemInfo:
@@ -207,6 +207,87 @@ class TestPlannerAndRunner(unittest.TestCase):
                 self.assertEqual((p2.ctx, p2.kv_type, p2.parallel), (16384, "q8_0", 2))
             finally:
                 presets.PRESETS_DIR = orig
+
+
+class TestHfAndAuxPairing(unittest.TestCase):
+    def test_classify_gguf_roles(self) -> None:
+        self.assertEqual(gguf.classify_gguf_role("Model-30B-INT4-Q4_K.gguf"), "main")
+        self.assertEqual(gguf.classify_gguf_role("mmproj-Model-30B-INT4.gguf"), "mmproj")
+        self.assertEqual(gguf.classify_gguf_role("dflash-Model-30B-INT4-Q4_K.gguf"), "draft")
+        self.assertEqual(gguf.classify_gguf_role("eagle3-Model-Q8_0.gguf"), "draft")
+        self.assertEqual(gguf.classify_gguf_role("dspark-Model-Q4_K.gguf"), "draft")
+        self.assertEqual(gguf.classify_gguf_role("lilicorr-Model-Q4_K.gguf"), "draft")
+        self.assertEqual(gguf.guess_draft_spec_type("dflash-Model.gguf"), "draft-dflash")
+        self.assertEqual(gguf.guess_draft_spec_type("dflash2-Model.gguf"), "draft-dflash2")
+        self.assertEqual(gguf.guess_draft_spec_type("eagle3-Model.gguf"), "draft-eagle3")
+
+    def test_group_and_build_hf_bundles(self) -> None:
+        gib = 1024 ** 3
+        tree = [
+            {"type": "file", "path": "Demo-30B-Q4_K.gguf", "size": int(14.5 * gib)},
+            {"type": "file", "path": "dflash-Demo-30B-Q4_K.gguf", "size": int(1.7 * gib)},
+            {"type": "file", "path": "mmproj-Demo-30B.gguf", "size": int(1.5 * gib)},
+            {"type": "file", "path": "README.md", "size": 1000},
+        ]
+        mains, mms, drs = hf.group_gguf_entries(tree)
+        self.assertEqual((len(mains), len(mms), len(drs)), (1, 1, 1))
+        bundles = hf.build_hf_bundles(mains[0], mms[0], drs[0])
+        self.assertEqual(len(bundles), 4)
+        self.assertAlmostEqual(bundles[0].total_gib, 14.5, places=1)
+        self.assertAlmostEqual(bundles[1].total_gib, 16.0, places=1)
+        self.assertAlmostEqual(bundles[2].total_gib, 16.2, places=1)
+        self.assertAlmostEqual(bundles[3].total_gib, 17.7, places=1)
+        self.assertEqual(hf.safe_repo_slug("org/Demo-30B-GGUF"), "Demo-30B-GGUF")
+        self.assertEqual(hf.safe_repo_slug("../weird/repo"), "repo")
+
+    def test_shard_grouping_and_multi_quant_match(self) -> None:
+        gib = 1024 ** 3
+        tree = [
+            {"type": "file", "path": "Q4_K_M/Big-Q4_K_M-00001-of-00002.gguf", "size": 10 * gib},
+            {"type": "file", "path": "Q4_K_M/Big-Q4_K_M-00002-of-00002.gguf", "size": 8 * gib},
+            {"type": "file", "path": "Q8_0/Big-Q8_0.gguf", "size": 30 * gib},
+            {"type": "file", "path": "dflash-Big-Q4_K_M.gguf", "size": 1 * gib},
+            {"type": "file", "path": "dflash-Big-Q8_0.gguf", "size": 2 * gib},
+        ]
+        mains, mms, drs = hf.group_gguf_entries(tree)
+        self.assertEqual((len(mains), len(mms), len(drs)), (2, 0, 2))
+        q4 = mains[0]
+        self.assertTrue(q4.is_shard_set)
+        self.assertEqual(len(q4.files), 2)
+        self.assertAlmostEqual(q4.size_gib, 18.0, places=1)
+        matched = hf.match_aux_file(q4, drs)
+        self.assertIsNotNone(matched)
+        assert matched is not None
+        self.assertIn("Q4_K_M", matched.display_name)
+        self.assertEqual(hf._parse_multi_indices("0, 2, 0", 3), [0, 2])
+        self.assertIsNone(hf._parse_multi_indices("0, 9", 3))
+
+    def test_scan_models_hides_aux_and_pairs_subfolder(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            orig_dir = gguf.MODELS_DIR
+            try:
+                sub = Path(td) / "Demo-GGUF"
+                sub.mkdir()
+                hdr = b"GGUF" + struct.pack("<IQQ", 3, 0, 0)
+                (sub / "Demo-Q4_K-00001-of-00002.gguf").write_bytes(hdr + b"\x00" * 1024)
+                (sub / "Demo-Q4_K-00002-of-00002.gguf").write_bytes(hdr + b"\x00" * 2048)
+                (sub / "mmproj-Demo.gguf").write_bytes(hdr + b"\x00" * 512)
+                (sub / "dflash-Demo-Q4_K.gguf").write_bytes(hdr + b"\x00" * 512)
+                gguf.MODELS_DIR = Path(td)
+                found = gguf.scan_models(core.load_compat())
+                self.assertEqual(len(found), 1)
+                m = found[0]
+                self.assertIn("00001-of-00002", m.rel_path)
+                self.assertIsNotNone(m.mmproj_path)
+                self.assertIsNotNone(m.draft_path)
+                self.assertEqual(m.draft_kind, "draft-dflash")
+                self.assertEqual(m.size_bytes, (len(hdr) + 1024) + (len(hdr) + 2048))
+                si = _make_sys()
+                plan = planner.build_plan(si, m, core.load_compat(), {})
+                self.assertEqual(plan.spec_type, "none")
+                self.assertTrue(any("draft-dflash" in w for w in plan.warnings))
+            finally:
+                gguf.MODELS_DIR = orig_dir
 
 
 if __name__ == "__main__":

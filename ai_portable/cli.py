@@ -56,8 +56,8 @@ def choose_model(si: SystemInfo, models: List[ModelInfo], compat: Dict[str, Any]
         rec = build_plan(si, m, compat, profile, preflight=preflight, all_models=models)
         b_col = c_green(rec.fit_badge) if "Rapido" in rec.fit_badge else (c_yellow(rec.fit_badge) if ("KV8" in rec.fit_badge or "Hibrido" in rec.fit_badge or "MoE" in rec.fit_badge) else c_dim(rec.fit_badge))
         spd = c_green(f" [{rec.measured_tg:.1f} t/s medido]") if rec.measured_tg else ""
-        mm = " +Vision" if m.mmproj_path else ""
-        print(f"  [{i}] {m.rel_path} ({m.short_desc}, {m.size_gib:.2f} GiB{mm}) {b_col}{spd}")
+        extras = (" +Vision" if m.mmproj_path else "") + (" +Draft" if m.draft_path else "")
+        print(f"  [{i}] {m.rel_path} ({m.short_desc}, {m.size_gib:.2f} GiB{extras}) {b_col}{spd}")
     print("  [D] Descargar un modelo .gguf desde Hugging Face")
     raw = input("\nNumero del modelo (Enter = [0]): ").strip().upper()
     if raw == "":
@@ -223,7 +223,8 @@ def run_advanced_editor(si: SystemInfo, plan: LaunchPlan, all_models: List[Model
         print(f"  [6] Carga / Slots    : -lm {plan.load_mode} | -np {plan.parallel} | -cram {plan.cache_ram_mib}M | reuse={plan.cache_reuse}")
         print(f"  [7] Thinking         : {plan.reasoning} (off / budget / on) | budget={plan.reasoning_budget}")
         print(f"  [8] Muestreo         : {plan.sampling or '(por defecto del modelo)'}")
-        d_lbl = Path(plan.draft_model_path).name if plan.draft_model_path else (f"disponible: {auto_draft.rel_path}" if auto_draft else "ninguno")
+        d_avail = Path(plan.model.draft_path).name if plan.model.draft_path else (auto_draft.rel_path if auto_draft else "")
+        d_lbl = Path(plan.draft_model_path).name if plan.draft_model_path else (f"disponible: {d_avail}" if d_avail else "ninguno")
         print(f"  [9] Especulativo     : spec={plan.spec_type} | draft={d_lbl}")
         if plan.multi_gpu_devices:
             print(f"  [T] Tensor split     : -ts {plan.tensor_split or 'auto'}")
@@ -289,13 +290,22 @@ def run_advanced_editor(si: SystemInfo, plan: LaunchPlan, all_models: List[Model
                     try: plan.sampling[sk] = int(val) if sk == "top_k" else float(val)
                     except ValueError: pass
         elif k == "9":
-            sp = input("  --spec-type (none/ngram-cache/ngram-mod/ngram-simple/draft-simple/draft-mtp/draft-eagle3): ").strip().lower()
-            if sp in ("none", "ngram-cache", "ngram-mod", "ngram-simple", "draft-simple", "draft-mtp", "draft-eagle3"):
+            allowed_spec = ("none", "ngram-cache", "ngram-mod", "ngram-simple", "draft-simple", "draft-mtp", "draft-eagle3", "draft-dflash", "draft-dflash2", "draft-dspark", "draft-lilicorr")
+            sp = input("  --spec-type (none/ngram-cache/ngram-mod/draft-simple/draft-mtp/draft-dflash/draft-dflash2/draft-eagle3/draft-dspark/draft-lilicorr): ").strip().lower()
+            if sp in allowed_spec:
                 plan.spec_type = sp
-            if auto_draft and input(f"  ¿Usar draft model {auto_draft.rel_path}? (s/N): ").strip().lower() in ("s", "si", "y", "yes"):
+            paired_draft = plan.model.draft_path
+            if paired_draft:
+                d_kind = plan.model.draft_kind or "draft-simple"
+                if input(f"  ¿Usar acelerador emparejado {Path(paired_draft).name}? (s/N): ").strip().lower() in ("s", "si", "y", "yes"):
+                    plan.draft_model_path = paired_draft
+                    if plan.spec_type == "none":
+                        plan.spec_type = d_kind
+            elif auto_draft and input(f"  ¿Usar draft model {auto_draft.rel_path}? (s/N): ").strip().lower() in ("s", "si", "y", "yes"):
                 plan.draft_model_path = auto_draft.path
-                if plan.spec_type == "none": plan.spec_type = "draft-simple"
-            elif sp == "none":
+                if plan.spec_type == "none":
+                    plan.spec_type = "draft-simple"
+            if plan.spec_type == "none":
                 plan.draft_model_path = None
         elif k == "T" and plan.multi_gpu_devices:
             tv = input(f"  -ts proporciones (ej: 0.75,0.25, Enter={plan.tensor_split}): ").strip()

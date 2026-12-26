@@ -23,7 +23,7 @@ Portable-AI-USB/
 │   ├── planner.py               # Reglas por build, VRAM exacta, -ncmoe, -cram, -np, -ts
 │   ├── bench.py                 # Auto-Benchmark rápido y profundo (guarda build)
 │   ├── presets.py               # Presets persistentes de usuario
-│   ├── hf.py                    # Descargador opcional Hugging Face (filtrado VRAM/RAM)
+│   ├── hf.py                    # Descargador Hugging Face (roles, paquetes y VRAM/RAM)
 │   ├── runner.py                # Comandos, cierre limpio, stderr -> logs/last_run.log
 │   └── cli.py                   # Interfaz interactiva en 3 pasos y CLI flags
 ├── tests/test_core.py           # Tests unitarios (unittest stdlib)
@@ -54,7 +54,7 @@ Portable-AI-USB/
 3. El lanzador se encarga del resto:
    - Verifica/ofrece instalar **Python 3.8+** (y `venv` solo si añades paquetes a `requirements.txt`).
    - Si `bin/` está vacío, descarga y organiza `llama.cpp` dentro de `bin/` con verificación **SHA-256**.
-   - Si `modelos/` está vacío, ofrece buscar y descargar un `.gguf` desde Hugging Face (mostrando si cabe en tu GPU o RAM).
+   - Si `modelos/` está vacío, ofrece buscar y descargar un `.gguf` desde Hugging Face (explica qué es cada archivo —**principal**, **visión/`mmproj`**, **acelerador/`dflash`/`draft`**—, permite bajar paquetes completos en una subcarpeta `modelos/<repo>/` para que se emparejen solos y verifica tamaño total + espacio libre).
    - Ejecuta verificaciones previas (librerías Linux con `ldd`, driver NVIDIA/CUDA clásico y `UMD`, actualizaciones en GitHub con timeout corto y skip tras 3 fallos seguidos).
 4. **Flujo en 3 pasos**:
    - **Paso 1 / 3 — Modelo**: elige tu `.gguf` (o `[D]` para descargar uno desde Hugging Face).

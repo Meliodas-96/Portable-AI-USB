@@ -168,8 +168,10 @@ def print_plan_summary(plan: LaunchPlan) -> None:
     print(f"  Ajustes     : ngl={plan.ngl}{moe_txt} | ctx={plan.ctx} | kv={plan.kv_type} | fa={plan.flash_attn} | -t {plan.threads}/{plan.threads_batch} | lm={plan.load_mode}{srv_txt}")
     if plan.model.supports_thinking and plan.mode != "router":
         th = f"budget {plan.reasoning_budget}" if plan.reasoning == "budget" else plan.reasoning
-        sp = f" | spec={plan.spec_type}" if plan.spec_type != "none" else ""
-        print(f"  Thinking    : {th}{sp}")
+        print(f"  Thinking    : {th}")
+    if plan.mode != "router" and (plan.spec_type != "none" or plan.draft_model_path):
+        dr_txt = f" | draft={os.path.basename(plan.draft_model_path)}" if plan.draft_model_path else ""
+        print(f"  Especulativo: {plan.spec_type}{dr_txt}")
     if plan.mode in ("browser", "router"):
         print(f"  Red         : {plan.host}:{plan.port}" + (" | API key activa" if plan.api_key else "") + (f" | reuse={plan.cache_reuse}" if plan.cache_reuse > 0 else ""))
     if plan.reason:

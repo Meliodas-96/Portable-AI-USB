@@ -291,11 +291,15 @@ def build_plan(
     # Reutilizacion KV solo en modelos de atencion pura (no SSM hibridos)
     cache_reuse = 256 if (not m.is_hybrid_ssm and mode in ("browser", "router")) else 0
 
-    # Sugerencia de speculative decoding: nunca activar draft-mtp sin confirmacion manual (evita fallos en pesos incompletos)
+    # Sugerencia de speculative decoding: nunca activar sin confirmacion manual (evita fallos en pesos/builds incompatibles)
     spec_type = "none"
     draft_path: Optional[str] = None
     if m.has_mtp:
         extra_warns.append("Tip: este modelo incluye tensor MTP (nextn.eh_proj); activable en [4] -> [9] (draft-mtp).")
+    elif m.draft_path:
+        kind = m.draft_kind or "draft-simple"
+        hint = "draft-dflash / draft-dflash2" if kind == "draft-dflash" else kind
+        extra_warns.append(f"Tip: acelerador auxiliar detectado ({kind}, {m.draft_size_gib:.2f} GiB); activable en [4] -> [9] ({hint}).")
     elif all_models:
         dm_model = find_compatible_draft_model(m, all_models)
         if dm_model:

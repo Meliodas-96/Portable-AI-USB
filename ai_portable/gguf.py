@@ -3,14 +3,56 @@
 from __future__ import annotations
 
 import os
+import re
 import struct
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .core import MODELS_DIR
 from .models import ModelInfo
 
 _GGUF_FMTS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+_DRAFT_AUX_RE = re.compile(
+    r"(?:^(?:dflash2?|dspark|eagle3?|lilicorr|draft)[-_.]|[-_.](?:dflash2?|dspark|eagle3?|lilicorr|draft)(?:[-_.]|$))",
+    re.IGNORECASE,
+)
+_SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+
+
+def parse_shard_info(path_or_name: str) -> Optional[Tuple[str, int, int]]:
+    """Devuelve (base_stem, num_parte, total_partes) si es un GGUF dividido en shards."""
+    name = Path(path_or_name).name
+    m = _SHARD_RE.match(name)
+    if not m:
+        return None
+    return m.group(1), int(m.group(2)), int(m.group(3))
+
+
+def classify_gguf_role(path_or_name: str) -> str:
+    """Clasifica un archivo .gguf en 'mmproj' (vision), 'draft' (acelerador) o 'main' (modelo)."""
+    name = Path(path_or_name).name.lower()
+    if "mmproj" in name:
+        return "mmproj"
+    stem = name[:-5] if name.endswith(".gguf") else name
+    if _DRAFT_AUX_RE.search(stem):
+        return "draft"
+    return "main"
+
+
+def guess_draft_spec_type(path_or_name: str) -> str:
+    """Deduce el --spec-type de llama.cpp mas probable para un draft auxiliar."""
+    low = Path(path_or_name).name.lower()
+    if "dflash2" in low:
+        return "draft-dflash2"
+    if "dflash" in low:
+        return "draft-dflash"
+    if "dspark" in low:
+        return "draft-dspark"
+    if "eagle" in low:
+        return "draft-eagle3"
+    if "lilicorr" in low:
+        return "draft-lilicorr"
+    return "draft-simple"
 
 
 def _gguf_str(f, max_keep: int = 8192) -> Optional[str]:
@@ -151,20 +193,57 @@ def inspect_gguf(path: Path, rel_path: str, compat: Dict[str, Any]) -> ModelInfo
 def scan_models(compat: Dict[str, Any]) -> List[ModelInfo]:
     if not MODELS_DIR.is_dir():
         return []
-    files = sorted(MODELS_DIR.rglob("*.gguf"), key=lambda p: p.name.lower())
-    mmprojs = [p for p in files if "mmproj" in p.name.lower()]
-    models: List[ModelInfo] = []
+    files = sorted(MODELS_DIR.rglob("*.gguf"), key=lambda p: str(p).lower())
+    mmprojs: List[Path] = []
+    drafts: List[Path] = []
+    shard_sizes: Dict[Tuple[Path, str], int] = {}
+    main_files: List[Path] = []
+
     for p in files:
-        if "mmproj" in p.name.lower():
+        role = classify_gguf_role(p.name)
+        if role == "mmproj":
+            mmprojs.append(p)
             continue
+        if role == "draft":
+            drafts.append(p)
+            continue
+        sh = parse_shard_info(p.name)
+        if sh:
+            base, part_num, _total = sh
+            key = (p.parent, base.lower())
+            try:
+                shard_sizes[key] = shard_sizes.get(key, 0) + p.stat().st_size
+            except OSError:
+                pass
+            if part_num > 1:
+                continue
+        main_files.append(p)
+
+    models: List[ModelInfo] = []
+    for p in main_files:
         mi = inspect_gguf(p, str(p.relative_to(MODELS_DIR)), compat)
+        sh = parse_shard_info(p.name)
+        if sh:
+            total_sz = shard_sizes.get((p.parent, sh[0].lower()), mi.size_bytes)
+            if total_sz > mi.size_bytes:
+                mi.size_bytes = total_sz
+                mi.size_gib = round(total_sz / (1024 ** 3), 2)
         same_mm = [m for m in mmprojs if m.parent == p.parent]
         if len(same_mm) == 1:
             mm_path = same_mm[0]
             mi.mmproj_path = str(mm_path)
             try:
                 mi.mmproj_size_gib = round(mm_path.stat().st_size / (1024 ** 3), 2)
-            except Exception:
+            except OSError:
                 mi.mmproj_size_gib = 0.75
+        same_dr = [d for d in drafts if d.parent == p.parent]
+        if len(same_dr) == 1:
+            dr_path = same_dr[0]
+            mi.draft_path = str(dr_path)
+            mi.draft_kind = guess_draft_spec_type(dr_path.name)
+            try:
+                mi.draft_size_gib = round(dr_path.stat().st_size / (1024 ** 3), 2)
+            except OSError:
+                mi.draft_size_gib = 0.0
         models.append(mi)
     return models
