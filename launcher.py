@@ -1115,10 +1115,13 @@ def build_recommendation(
     compat: Dict[str, Any],
     profile: Dict[str, Any],
     mode: str = "browser",
+    degraded_backends: Optional[Dict[str, str]] = None,
 ) -> LaunchPlan:
+    degraded = degraded_backends or {}
     rule = get_rule_for_model(model, compat)
     preferred_order: List[str] = rule.get("preferred_order", ["cuda", "vulkan", "cpu"])
     warn_map: Dict[str, str] = rule.get("warn_backends", {})
+    degraded_notes: List[str] = []
 
     chosen_backend = "cpu"
     chosen_dev: Optional[DeviceInfo] = None
@@ -1133,7 +1136,9 @@ def build_recommendation(
     if bm_entry:
         bm_backend = bm_entry.get("backend")
         bm_dev_id = bm_entry.get("device_id")
-        if bm_backend == "cpu" and sys_info.backends:
+        if bm_backend in degraded:
+            degraded_notes.append(f"Se omitio {bm_backend.upper()}: {degraded[bm_backend]}")
+        elif bm_backend == "cpu" and sys_info.backends:
             chosen_backend = "cpu"
             chosen_dev = None
             measured_tg = bm_entry.get("tg_ts")
@@ -1161,6 +1166,11 @@ def build_recommendation(
                 chosen_dev = None
                 reason = "Solo CPU (no se detecto GPU compatible)."
                 break
+            if bname in degraded:
+                msg = f"Se omitio {bname.upper()}: {degraded[bname]}"
+                if msg not in degraded_notes:
+                    degraded_notes.append(msg)
+                continue
             if bname in sys_info.backends:
                 dev = pick_best_device(sys_info, bname)
                 if dev is not None:
@@ -1170,7 +1180,7 @@ def build_recommendation(
 
     # 3) Ajustar contexto, KV cache, ngl y flash-attn segun memoria REAL libre
     max_native = model.context_length if model.context_length > 0 else 8192
-    warnings: List[str] = []
+    warnings: List[str] = list(degraded_notes)
     if chosen_backend in warn_map:
         warnings.append(warn_map[chosen_backend])
 
@@ -1592,7 +1602,7 @@ def run_auto_benchmark(
 # ---------------------------------------------------------------------------
 
 
-def print_header(sys_info: SystemInfo) -> None:
+def print_header(sys_info: SystemInfo, preflight: Optional["PreflightReport"] = None) -> None:
     clear_screen()
     print(c_cyan("=" * 64))
     print(c_cyan(f"  AI-PORTABLE | ANALISIS DE EQUIPO ({sys_info.os_name})"))
@@ -1616,6 +1626,11 @@ def print_header(sys_info: SystemInfo) -> None:
         print("  GPU         : Ninguna GPU compatible detectada (modo CPU)")
     b_list = ", ".join(b.label for b in sys_info.backends.values()) or "ninguno"
     print(f"  Motores     : {b_list}")
+    if preflight is not None:
+        print(c_dim("-" * 64))
+        for ok, label, msg in preflight.summary_lines():
+            tag = c_green("[OK]") if ok else c_yellow("[AVISO]")
+            print(f"  {tag} {label:<12}: {msg}")
     print(c_cyan("=" * 64))
 
 
@@ -1624,10 +1639,11 @@ def choose_model(
     models: List[ModelInfo],
     compat: Dict[str, Any],
     profile: Dict[str, Any],
+    degraded_backends: Optional[Dict[str, str]] = None,
 ) -> ModelInfo:
     print("\n" + c_cyan("=== 1. ELIGE UN MODELO ==="))
     for i, m in enumerate(models):
-        rec = build_recommendation(sys_info, m, compat, profile)
+        rec = build_recommendation(sys_info, m, compat, profile, degraded_backends=degraded_backends)
         badge = rec.fit_badge
         if "Rapido" in badge:
             badge_str = c_green(badge)
@@ -1894,14 +1910,23 @@ def execute_plan(sys_info: SystemInfo, plan: LaunchPlan, dry_run: bool = False) 
 # ---------------------------------------------------------------------------
 
 
-def print_inspect(sys_info: SystemInfo, models: List[ModelInfo], compat: Dict[str, Any], profile: Dict[str, Any], as_json: bool) -> None:
+def print_inspect(
+    sys_info: SystemInfo,
+    models: List[ModelInfo],
+    compat: Dict[str, Any],
+    profile: Dict[str, Any],
+    as_json: bool,
+    preflight: Optional["PreflightReport"] = None,
+) -> None:
+    degraded = preflight.degraded_backends if preflight else {}
     if as_json:
         payload = {
             "system": asdict(sys_info),
+            "preflight": asdict(preflight) if preflight else None,
             "models": [],
         }
         for m in models:
-            rec = build_recommendation(sys_info, m, compat, profile, mode="browser")
+            rec = build_recommendation(sys_info, m, compat, profile, mode="browser", degraded_backends=degraded)
             cmd, _ = build_command(sys_info, rec)
             payload["models"].append(
                 {
@@ -1927,10 +1952,10 @@ def print_inspect(sys_info: SystemInfo, models: List[ModelInfo], compat: Dict[st
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return
 
-    print_header(sys_info)
+    print_header(sys_info, preflight=preflight)
     print("\n" + c_cyan("=== MODELOS Y RECOMENDACION AUTOMATICA ==="))
     for i, m in enumerate(models):
-        rec = build_recommendation(sys_info, m, compat, profile, mode="browser")
+        rec = build_recommendation(sys_info, m, compat, profile, mode="browser", degraded_backends=degraded)
         cmd, _ = build_command(sys_info, rec)
         print(f"\n[{i}] {m.rel_path} ({m.short_desc}, {m.size_gib:.2f} GiB | arch={m.arch} | ctx_nativo={m.context_length} | thinking={m.supports_thinking} | hadamard={m.is_hadamard})")
         print_plan_summary(rec)
@@ -2168,40 +2193,67 @@ def resolve_release_assets(assets: List[Dict[str, Any]], target: str) -> List[Di
     return []
 
 
-def _download_file(url: str, dest: Path, expected_size: int = 0) -> None:
+def _download_file(
+    url: str,
+    dest: Path,
+    expected_size: int = 0,
+    expected_digest: Optional[str] = None,
+    max_retries: int = 3,
+) -> None:
     part = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "Portable-AI-USB"})
-    downloaded = 0
-    last_print = 0.0
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp, part.open("wb") as out_f:
-            total = expected_size or int(resp.headers.get("Content-Length") or 0)
-            while True:
-                chunk = resp.read(256 * 1024)
-                if not chunk:
-                    break
-                out_f.write(chunk)
-                downloaded += len(chunk)
-                now = time.time()
-                if now - last_print >= 0.25 or (total and downloaded >= total):
-                    mb = downloaded / 1048576.0
-                    if total > 0:
-                        tmb = total / 1048576.0
-                        pct = (downloaded / total) * 100.0
-                        sys.stdout.write(f"\r    Descargando {dest.name}: {mb:6.1f} / {tmb:6.1f} MB ({pct:5.1f}%)")
-                    else:
-                        sys.stdout.write(f"\r    Descargando {dest.name}: {mb:6.1f} MB")
-                    sys.stdout.flush()
-                    last_print = now
-        print()
-        part.replace(dest)
-    except Exception:
-        if part.exists():
-            try:
-                part.unlink()
-            except Exception:
-                pass
-        raise
+    want_sha256 = None
+    if expected_digest and expected_digest.lower().startswith("sha256:"):
+        want_sha256 = expected_digest.split(":", 1)[1].strip().lower()
+
+    last_err: Optional[Exception] = None
+    for attempt in range(1, max_retries + 1):
+        downloaded = 0
+        last_print = 0.0
+        hasher = hashlib.sha256()
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Portable-AI-USB"})
+            with urllib.request.urlopen(req, timeout=60) as resp, part.open("wb") as out_f:
+                total = expected_size or int(resp.headers.get("Content-Length") or 0)
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    hasher.update(chunk)
+                    downloaded += len(chunk)
+                    now = time.time()
+                    if now - last_print >= 0.25 or (total and downloaded >= total):
+                        mb = downloaded / 1048576.0
+                        if total > 0:
+                            tmb = total / 1048576.0
+                            pct = (downloaded / total) * 100.0
+                            sys.stdout.write(f"\r    Descargando {dest.name}: {mb:6.1f} / {tmb:6.1f} MB ({pct:5.1f}%)")
+                        else:
+                            sys.stdout.write(f"\r    Descargando {dest.name}: {mb:6.1f} MB")
+                        sys.stdout.flush()
+                        last_print = now
+            print()
+            if want_sha256:
+                got_sha256 = hasher.hexdigest().lower()
+                if got_sha256 != want_sha256:
+                    raise RuntimeError(
+                        f"SHA-256 invalido para {dest.name} (esperado {want_sha256[:12]}..., obtenido {got_sha256[:12]}...)"
+                    )
+                print(c_green(f"    [OK] Integridad SHA-256 verificada ({got_sha256[:12]}...)"))
+            part.replace(dest)
+            return
+        except Exception as exc:
+            last_err = exc
+            if part.exists():
+                try:
+                    part.unlink()
+                except Exception:
+                    pass
+            if attempt < max_retries:
+                print(c_yellow(f"\n    [!] Reintento {attempt}/{max_retries - 1} para {dest.name} tras error: {exc}"))
+                time.sleep(1.5)
+    assert last_err is not None
+    raise last_err
 
 
 def _extract_zip_flat(zip_path: Path, dest_dir: Path) -> None:
@@ -2265,7 +2317,12 @@ def _install_target(tag: str, target: str, assets: List[Dict[str, Any]]) -> bool
         try:
             for a in chosen:
                 zpath = stage_dir / a["name"]
-                _download_file(a["browser_download_url"], zpath, int(a.get("size", 0)))
+                _download_file(
+                    a["browser_download_url"],
+                    zpath,
+                    int(a.get("size", 0)),
+                    expected_digest=a.get("digest"),
+                )
                 print(f"    Extrayendo {a['name']}...")
                 _extract_zip_flat(zpath, stage_dir)
                 zpath.unlink()
@@ -2302,7 +2359,12 @@ def _install_target(tag: str, target: str, assets: List[Dict[str, Any]]) -> bool
         try:
             for a in chosen:
                 tpath = dest_dir / a["name"]
-                _download_file(a["browser_download_url"], tpath, int(a.get("size", 0)))
+                _download_file(
+                    a["browser_download_url"],
+                    tpath,
+                    int(a.get("size", 0)),
+                    expected_digest=a.get("digest"),
+                )
                 downloaded_names.append(a["name"])
             # Eliminar tarballs antiguos solo tras completar la descarga nueva
             for old in list(dest_dir.iterdir()):
@@ -2384,19 +2446,359 @@ def run_binary_setup(targets: Optional[List[str]] = None, dry_run: bool = False)
             chosen = resolve_release_assets(assets, t)
             print(f"\n  [{t}] {label} -> {dest_dir}")
             for a in chosen:
-                print(f"    - {a['name']} ({a.get('size', 0)/1048576:.1f} MB)")
+                dig = a.get("digest")
+                dig_lbl = " [sha256 OK]" if dig and str(dig).startswith("sha256:") else " [sin digest]"
+                print(f"    - {a['name']} ({a.get('size', 0)/1048576:.1f} MB){dig_lbl}")
             if not chosen:
                 print("    (sin paquetes coincidentes)")
         return 0
 
     ok_any = False
+    state = load_runtime_state()
+    state["update_check_failures"] = 0
+    state["latest_known_tag"] = tag
     for t in targets:
         if t not in TARGET_META:
             print(c_yellow(f"[!] Objetivo desconocido: {t}"))
             continue
         if _install_target(tag, t, assets):
             ok_any = True
+            b_map = {"win": "vulkan", "win-cuda": "cuda", "linux": "vulkan", "linux-cuda": "cuda"}
+            bf = state.setdefault("backend_failures", {})
+            bf[b_map[t]] = 0
+    save_runtime_state(state)
     return 0 if ok_any else 1
+
+
+# ---------------------------------------------------------------------------
+# Verificaciones previas al arranque (librerias Linux, driver CUDA, updates)
+# ---------------------------------------------------------------------------
+
+RUNTIME_STATE_PATH = PROFILES_DIR / ".runtime_state.json"
+MAX_CONSECUTIVE_FAILURES = 3
+
+
+def load_runtime_state() -> Dict[str, Any]:
+    default_state: Dict[str, Any] = {
+        "update_check_failures": 0,
+        "last_update_check": "",
+        "latest_known_tag": "",
+        "backend_failures": {},
+    }
+    if not RUNTIME_STATE_PATH.is_file():
+        return default_state
+    try:
+        data = json.loads(RUNTIME_STATE_PATH.read_text(encoding="utf-8"))
+        for k, v in default_state.items():
+            data.setdefault(k, v)
+        return data
+    except Exception:
+        return default_state
+
+
+def save_runtime_state(state: Dict[str, Any]) -> None:
+    try:
+        PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+        RUNTIME_STATE_PATH.write_text(
+            json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+    except Exception:
+        pass
+
+
+def record_backend_result(backend_name: str, succeeded: bool) -> int:
+    state = load_runtime_state()
+    bf = state.setdefault("backend_failures", {})
+    if succeeded:
+        bf[backend_name] = 0
+    else:
+        bf[backend_name] = int(bf.get(backend_name, 0)) + 1
+    save_runtime_state(state)
+    return int(bf[backend_name])
+
+
+def _extract_build_num(text: str) -> int:
+    m = re.search(r"\bb?(\d{4,6})\b", text or "")
+    return int(m.group(1)) if m else 0
+
+
+def _detect_installed_build(binfo: BackendInfo) -> int:
+    # 1) .version.json escrito por --setup
+    vjson = Path(binfo.bin_dir) / ".version.json"
+    if not vjson.is_file() and not IS_WINDOWS:
+        # En Linux .version.json vive en bin/linux* (no en /tmp)
+        cand_map = {"cuda-custom": "linux-cuda-custom", "cuda": "linux-cuda", "rocm": "linux-rocm", "vulkan": "linux"}
+        vjson = BIN_DIR / cand_map.get(binfo.name, "linux") / ".version.json"
+    if vjson.is_file():
+        try:
+            tag = str(json.loads(vjson.read_text(encoding="utf-8")).get("tag", ""))
+            num = _extract_build_num(tag)
+            if num:
+                return num
+        except Exception:
+            pass
+    # 2) Nombre de tarball Linux si existe
+    if not IS_WINDOWS:
+        cand_map = {"cuda-custom": "linux-cuda-custom", "cuda": "linux-cuda", "rocm": "linux-rocm", "vulkan": "linux"}
+        src_dir = BIN_DIR / cand_map.get(binfo.name, "linux")
+        for tp in sorted(src_dir.glob("*.tar.*")):
+            m = re.search(r"llama-b(\d+)-", tp.name)
+            if m:
+                return int(m.group(1))
+    # 3) llama-cli --version (salida: "version: ... (build 13368, ...)")
+    if binfo.cli_path:
+        out = _run_capture([binfo.cli_path, "--version"], env=binfo.env, timeout=8)
+        m = re.search(r"build\s+(\d+)", out)
+        if m:
+            return int(m.group(1))
+    return 0
+
+
+def _detect_cuda_binary_major(binfo: BackendInfo) -> int:
+    src_dir = Path(binfo.bin_dir)
+    if not IS_WINDOWS:
+        cand_map = {"cuda-custom": "linux-cuda-custom", "cuda": "linux-cuda"}
+        src_dir = BIN_DIR / cand_map.get(binfo.name, "linux-cuda")
+    vjson = src_dir / ".version.json"
+    if vjson.is_file():
+        try:
+            assets = json.loads(vjson.read_text(encoding="utf-8")).get("assets", [])
+            for a in assets:
+                m = re.search(r"cuda-(\d+)\.\d+", str(a))
+                if m:
+                    return int(m.group(1))
+        except Exception:
+            pass
+    for pat_name in ("cudart64_*.dll", "libcudart.so.*", "*cuda-*.tar.*"):
+        for f in src_dir.glob(pat_name):
+            m = re.search(r"(?:cudart64_|libcudart\.so\.|cuda-)(\d+)", f.name)
+            if m:
+                return int(m.group(1))
+    return 0
+
+
+def _check_cuda_driver(sys_info: SystemInfo) -> Tuple[bool, str, str, int, str]:
+    """Devuelve (ok, driver_ver, driver_cuda_ver, bin_cuda_major, warning)."""
+    cuda_binfo = sys_info.backends.get("cuda") or sys_info.backends.get("cuda-custom")
+    if not cuda_binfo:
+        return True, "", "", 0, ""
+    bin_major = _detect_cuda_binary_major(cuda_binfo)
+    if not shutil.which("nvidia-smi"):
+        if bin_major:
+            return False, "", "", bin_major, "No se encontro nvidia-smi (driver NVIDIA ausente o no accesible)."
+        return True, "", "", 0, ""
+
+    out = _run_capture(["nvidia-smi"], timeout=6)
+    m_drv = re.search(r"(?:Driver|KMD)\s+Version:\s*([0-9.]+)", out)
+    m_cu = re.search(r"CUDA(?:\s+UMD)?\s+Version:\s*(\d+)\.(\d+)", out)
+    drv_ver = m_drv.group(1) if m_drv else "desconocido"
+    if not m_cu:
+        return True, drv_ver, "", bin_major, ""
+    drv_major = int(m_cu.group(1))
+    drv_minor = int(m_cu.group(2))
+    drv_cuda = f"{drv_major}.{drv_minor}"
+    if bin_major and drv_major < bin_major:
+        return (
+            False,
+            drv_ver,
+            drv_cuda,
+            bin_major,
+            f"Driver NVIDIA {drv_ver} soporta hasta CUDA {drv_cuda}, pero el binario CUDA requiere {bin_major}.x.",
+        )
+    return True, drv_ver, drv_cuda, bin_major, ""
+
+
+def _linux_lib_install_hint(missing: List[str]) -> str:
+    pkg_map = {
+        "libgomp.so.1": ("libgomp1", "libgomp", "gcc-libs"),
+        "libssl.so.3": ("libssl3", "openssl-libs", "openssl"),
+        "libcrypto.so.3": ("libssl3", "openssl-libs", "openssl"),
+        "libstdc++.so.6": ("libstdc++6", "libstdc++", "gcc-libs"),
+        "libvulkan.so.1": ("libvulkan1", "vulkan-loader", "vulkan-icd-loader"),
+    }
+    if shutil.which("apt-get"):
+        pkgs = sorted({pkg_map[m][0] for m in missing if m in pkg_map})
+        return f"sudo apt-get update && sudo apt-get install -y {' '.join(pkgs)}" if pkgs else ""
+    if shutil.which("dnf"):
+        pkgs = sorted({pkg_map[m][1] for m in missing if m in pkg_map})
+        return f"sudo dnf install -y {' '.join(pkgs)}" if pkgs else ""
+    if shutil.which("pacman"):
+        pkgs = sorted({pkg_map[m][2] for m in missing if m in pkg_map})
+        return f"sudo pacman -S --noconfirm {' '.join(pkgs)}" if pkgs else ""
+    return ""
+
+
+def _check_linux_syslibs(sys_info: SystemInfo) -> Tuple[bool, List[str], List[str], str]:
+    if IS_WINDOWS or not shutil.which("ldd"):
+        return True, [], [], ""
+    sample = next((b for b in sys_info.backends.values() if b.cli_path), None)
+    if not sample or not sample.cli_path:
+        return True, [], [], ""
+
+    missing_req: List[str] = []
+    out_cli = _run_capture(["ldd", sample.cli_path], env=sample.env, timeout=8)
+    for line in out_cli.splitlines():
+        if "=> not found" in line:
+            lib = line.strip().split()[0]
+            if lib not in missing_req:
+                missing_req.append(lib)
+
+    missing_opt: List[str] = []
+    vk_binfo = sys_info.backends.get("vulkan")
+    if vk_binfo:
+        vk_so = Path(vk_binfo.bin_dir) / "libggml-vulkan.so"
+        if vk_so.is_file():
+            out_vk = _run_capture(["ldd", str(vk_so)], env=vk_binfo.env, timeout=8)
+            for line in out_vk.splitlines():
+                if "=> not found" in line:
+                    lib = line.strip().split()[0]
+                    if lib not in missing_req and lib not in missing_opt:
+                        missing_opt.append(lib)
+
+    hint = _linux_lib_install_hint(missing_req) if missing_req else ""
+    return (len(missing_req) == 0), missing_req, missing_opt, hint
+
+
+@dataclass
+class PreflightReport:
+    syslib_ok: bool = True
+    missing_libs: List[str] = field(default_factory=list)
+    optional_missing_libs: List[str] = field(default_factory=list)
+    linux_install_hint: str = ""
+    cuda_ok: bool = True
+    cuda_driver_ver: str = ""
+    cuda_driver_cuda: str = ""
+    cuda_bin_major: int = 0
+    cuda_warning: str = ""
+    installed_builds: Dict[str, int] = field(default_factory=dict)
+    latest_tag: str = ""
+    latest_build: int = 0
+    update_available: bool = False
+    update_targets: List[str] = field(default_factory=list)
+    update_status_msg: str = ""
+    update_failed_skipped: bool = False
+    update_failures: int = 0
+    degraded_backends: Dict[str, str] = field(default_factory=dict)
+
+    def summary_lines(self) -> List[Tuple[bool, str, str]]:
+        lines: List[Tuple[bool, str, str]] = []
+        if not IS_WINDOWS:
+            if self.syslib_ok:
+                opt_note = f" (opcional ausente: {', '.join(self.optional_missing_libs)})" if self.optional_missing_libs else ""
+                lines.append((not bool(self.optional_missing_libs), "Libs Linux", f"OK{opt_note}"))
+            else:
+                lines.append((False, "Libs Linux", f"Faltan: {', '.join(self.missing_libs)}"))
+        if self.cuda_driver_ver or self.cuda_warning:
+            if self.cuda_ok:
+                bin_txt = f" | binario CUDA {self.cuda_bin_major}.x" if self.cuda_bin_major else ""
+                lines.append((True, "Driver CUDA", f"NVIDIA {self.cuda_driver_ver} (CUDA {self.cuda_driver_cuda}{bin_txt})"))
+            else:
+                lines.append((False, "Driver CUDA", self.cuda_warning))
+        if self.update_status_msg:
+            is_ok = (not self.update_available) and (not self.update_failed_skipped) and ("sin red" not in self.update_status_msg.lower())
+            lines.append((is_ok, "llama.cpp", self.update_status_msg))
+        for bname, why in self.degraded_backends.items():
+            if bname == "cuda" and not self.cuda_ok:
+                continue
+            lines.append((False, f"Motor {bname}", why))
+        return lines
+
+
+def run_preflight_checks(
+    sys_info: SystemInfo,
+    skip_update_check: bool = False,
+    force_check: bool = False,
+) -> PreflightReport:
+    rep = PreflightReport()
+    state = load_runtime_state()
+    if force_check:
+        state["update_check_failures"] = 0
+        state["backend_failures"] = {}
+        save_runtime_state(state)
+
+    # 1) Librerias del sistema en Linux
+    rep.syslib_ok, rep.missing_libs, rep.optional_missing_libs, rep.linux_install_hint = _check_linux_syslibs(sys_info)
+
+    # 2) Compatibilidad driver NVIDIA / CUDA
+    rep.cuda_ok, rep.cuda_driver_ver, rep.cuda_driver_cuda, rep.cuda_bin_major, rep.cuda_warning = _check_cuda_driver(sys_info)
+    if not rep.cuda_ok:
+        rep.degraded_backends["cuda"] = rep.cuda_warning
+
+    # 3) Backends con mas de/igual a 3 fallos seguidos en arranques previos
+    for bname, count in state.get("backend_failures", {}).items():
+        if int(count) >= MAX_CONSECUTIVE_FAILURES and bname in sys_info.backends and bname not in rep.degraded_backends:
+            rep.degraded_backends[bname] = f"fallo {count} veces seguidas; se prioriza alternativa (usa [6] para resetear)."
+
+    # 4) Version instalada y comprobacion rapida de actualizaciones en GitHub
+    for bname, binfo in sys_info.backends.items():
+        bnum = _detect_installed_build(binfo)
+        if bnum:
+            rep.installed_builds[bname] = bnum
+    min_local = min(rep.installed_builds.values()) if rep.installed_builds else 0
+    local_lbl = f"b{min_local}" if min_local else "desconocida"
+
+    failures = int(state.get("update_check_failures", 0))
+    rep.update_failures = failures
+    if skip_update_check:
+        rep.update_status_msg = f"{local_lbl} (comprobacion omitida)"
+        return rep
+
+    if failures >= MAX_CONSECUTIVE_FAILURES and not force_check:
+        rep.update_failed_skipped = True
+        rep.update_status_msg = (
+            f"{local_lbl} | sin red ({failures} fallos seguidos; se arranca en local, usa [5]/[6] para reintentar)"
+        )
+        return rep
+
+    try:
+        req = urllib.request.Request(
+            LLAMA_RELEASES_API,
+            headers={"User-Agent": "Portable-AI-USB", "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            releases = json.loads(resp.read().decode("utf-8"))
+        latest_tag = ""
+        for rel in releases:
+            if any("bin-win-vulkan-x64.zip" in a.get("name", "") for a in rel.get("assets", [])):
+                latest_tag = str(rel.get("tag_name", ""))
+                break
+        if not latest_tag:
+            raise RuntimeError("respuesta sin release precompilada")
+        latest_num = _extract_build_num(latest_tag)
+        rep.latest_tag = latest_tag
+        rep.latest_build = latest_num
+        state["update_check_failures"] = 0
+        state["last_update_check"] = time.strftime("%Y-%m-%d %H:%M")
+        state["latest_known_tag"] = latest_tag
+        save_runtime_state(state)
+
+        if min_local and latest_num > min_local:
+            rep.update_available = True
+            tmap_win = {"vulkan": "win", "cuda": "win-cuda"}
+            tmap_lin = {"vulkan": "linux", "cuda": "linux-cuda"}
+            tmap = tmap_win if IS_WINDOWS else tmap_lin
+            rep.update_targets = [
+                tmap[b] for b, num in rep.installed_builds.items() if b in tmap and num < latest_num
+            ]
+            rep.update_status_msg = f"{local_lbl} instalada | nueva version: {latest_tag} disponible (opcion [5])"
+        elif min_local:
+            rep.update_status_msg = f"{local_lbl} (al dia)"
+        else:
+            rep.update_status_msg = f"ultima en GitHub: {latest_tag}"
+    except Exception:
+        failures += 1
+        state["update_check_failures"] = failures
+        state["last_update_check"] = time.strftime("%Y-%m-%d %H:%M")
+        save_runtime_state(state)
+        rep.update_failures = failures
+        if failures >= MAX_CONSECUTIVE_FAILURES:
+            rep.update_failed_skipped = True
+            rep.update_status_msg = (
+                f"{local_lbl} | sin red ({failures} fallos seguidos; se omite en proximos arranques hasta [5]/[6])"
+            )
+        else:
+            rep.update_status_msg = f"{local_lbl} | sin red ({failures}/{MAX_CONSECUTIVE_FAILURES}, arrancando en local)"
+    return rep
 
 
 # ---------------------------------------------------------------------------
@@ -2413,6 +2815,8 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--setup", action="store_true", help="Descargar o actualizar binarios portables de llama.cpp dentro de bin/")
     ap.add_argument("--setup-targets", type=str, default=None, help="Con --setup: win,win-cuda,linux,linux-cuda")
     ap.add_argument("--setup-dry-run", action="store_true", help="Con --setup: mostrar que se descargaria sin bajar nada")
+    ap.add_argument("--skip-update-check", action="store_true", help="No consultar GitHub al arrancar")
+    ap.add_argument("--force-check", action="store_true", help="Ignorar contador de fallos y re-verificar entorno/red")
     ap.add_argument("--dry-run", action="store_true", help="Mostrar comando final sin ejecutar llama.cpp")
     ap.add_argument("--model", type=str, default=None, help="Indice o subcadena del modelo")
     ap.add_argument("--mode", choices=["browser", "cli"], default=None, help="Modo directo")
@@ -2448,8 +2852,15 @@ def main() -> int:
             print("    Ejecuta: python3 launcher.py --setup")
             return 1
 
+    preflight = run_preflight_checks(
+        sys_info,
+        skip_update_check=args.skip_update_check,
+        force_check=args.force_check,
+    )
+
     models = scan_models(compat)
     if not models:
+        print_header(sys_info, preflight=preflight)
         print(c_yellow(f"\n[!] Los binarios estan listos, pero aun no hay modelos .gguf en '{MODELS_DIR}'."))
         print("    1. Descarga un modelo en formato .gguf (p. ej. desde Hugging Face).")
         print(f"    2. Copialo dentro de '{MODELS_DIR}' (consulta modelos/LEEME.md).")
@@ -2460,7 +2871,7 @@ def main() -> int:
     profile = load_profile(machine_id)
 
     if args.inspect:
-        print_inspect(sys_info, models, compat, profile, args.json)
+        print_inspect(sys_info, models, compat, profile, args.json, preflight=preflight)
         return 0
 
     # Seleccion no interactiva opcional (--model / --mode)
@@ -2474,13 +2885,44 @@ def main() -> int:
         if not selected:
             print(c_red(f"[!] Modelo no encontrado: {args.model}"))
             return 1
-        plan = build_recommendation(sys_info, selected, compat, profile, mode=args.mode or "browser")
-        return execute_plan(sys_info, plan, dry_run=args.dry_run)
+        for ok, lbl, msg in preflight.summary_lines():
+            if not ok:
+                print(c_yellow(f"[AVISO] {lbl}: {msg}"))
+        plan = build_recommendation(
+            sys_info, selected, compat, profile, mode=args.mode or "browser", degraded_backends=preflight.degraded_backends
+        )
+        rc = execute_plan(sys_info, plan, dry_run=args.dry_run)
+        if not args.dry_run:
+            record_backend_result(plan.backend, rc == 0)
+        return rc
 
     # Flujo interactivo principal
-    print_header(sys_info)
-    model = choose_model(sys_info, models, compat, profile)
-    plan = build_recommendation(sys_info, model, compat, profile, mode="browser")
+    print_header(sys_info, preflight=preflight)
+
+    # Avisos accionables al arrancar (sin bloquear si no se desea)
+    if not preflight.syslib_ok and preflight.linux_install_hint:
+        print(c_yellow(f"\n[AVISO] Faltan librerias de sistema en Linux: {', '.join(preflight.missing_libs)}"))
+        inst = input(f"¿Ejecutar '{preflight.linux_install_hint}' ahora? (s/N): ").strip().lower()
+        if inst in ("s", "si", "y", "yes"):
+            subprocess.run(preflight.linux_install_hint, shell=True, check=False)
+            preflight = run_preflight_checks(sys_info, skip_update_check=True)
+    if preflight.update_available and preflight.update_targets:
+        upd = input(
+            c_yellow(f"\n[?] Hay nueva version de llama.cpp ({preflight.latest_tag}). ¿Actualizar ahora? (s/N, Enter = arrancar ya): ")
+        ).strip().lower()
+        if upd in ("s", "si", "y", "yes"):
+            rc_upd = run_binary_setup(targets=preflight.update_targets)
+            if rc_upd == 0:
+                sys_info = detect_system()
+                preflight = run_preflight_checks(sys_info, skip_update_check=True)
+            else:
+                print(c_yellow("[AVISO] No se pudo actualizar; continuando con los binarios locales."))
+            print_header(sys_info, preflight=preflight)
+
+    model = choose_model(sys_info, models, compat, profile, degraded_backends=preflight.degraded_backends)
+    plan = build_recommendation(
+        sys_info, model, compat, profile, mode="browser", degraded_backends=preflight.degraded_backends
+    )
 
     while True:
         print("\n" + c_cyan(f"=== 2. ARRANQUE PARA: {model.rel_path} ({model.short_desc}) ==="))
@@ -2491,6 +2933,8 @@ def main() -> int:
         print("[2]     Asistente rapido         -> 2-3 preguntas (uso, thinking, modo)")
         print("[3]     Auto-Benchmark (~10-30s) -> Mide motores reales y guarda el ganador de este PC")
         print("[4]     Personalizar avanzado    -> Motor, GPU exacta, contexto, KV, thinking, hilos, etc.")
+        print("[5]     Actualizar llama.cpp     -> Descarga/organiza binarios en bin/ (con SHA-256)")
+        print("[6]     Re-verificar entorno     -> Revisa librerias, driver CUDA y actualizaciones")
 
         choice = input("\nElige opcion: ").strip()
         if choice == "":
@@ -2505,17 +2949,43 @@ def main() -> int:
         elif choice == "3":
             winner = run_auto_benchmark(sys_info, model, machine_id, profile, compat)
             if winner:
-                plan = build_recommendation(sys_info, model, compat, profile, mode="browser")
+                plan = build_recommendation(
+                    sys_info, model, compat, profile, mode="browser", degraded_backends=preflight.degraded_backends
+                )
             input("\nPulsa Enter para continuar...")
             continue
         elif choice == "4":
             run_custom_menu(sys_info, plan, compat)
             break
+        elif choice == "5":
+            run_binary_setup()
+            sys_info = detect_system()
+            preflight = run_preflight_checks(sys_info, skip_update_check=True)
+            plan = build_recommendation(
+                sys_info, model, compat, profile, mode="browser", degraded_backends=preflight.degraded_backends
+            )
+            print_header(sys_info, preflight=preflight)
+            continue
+        elif choice == "6":
+            sys_info = detect_system()
+            preflight = run_preflight_checks(sys_info, force_check=True)
+            plan = build_recommendation(
+                sys_info, model, compat, profile, mode="browser", degraded_backends=preflight.degraded_backends
+            )
+            print_header(sys_info, preflight=preflight)
+            continue
         else:
             print(c_yellow("Opcion no valida. Intenta de nuevo."))
 
     rc = execute_plan(sys_info, plan, dry_run=args.dry_run)
+    if not args.dry_run:
+        fail_cnt = record_backend_result(plan.backend, rc == 0)
+    else:
+        fail_cnt = 0
+
     if rc != 0 and not args.dry_run:
+        if fail_cnt >= MAX_CONSECUTIVE_FAILURES:
+            print(c_yellow(f"[AVISO] {plan.backend.upper()} ha fallado {fail_cnt} veces seguidas; se priorizara alternativa en los proximos arranques."))
         fb = diagnose_failure(rc, plan, sys_info)
         if fb:
             retry = input(f"\n¿Reintentar automaticamente en [{fb.upper()}]? (S/n): ").strip().lower()
@@ -2532,6 +3002,7 @@ def main() -> int:
                     plan.multi_gpu_devices = []
                     plan.ngl = "all"
                 rc = execute_plan(sys_info, plan, dry_run=False)
+                record_backend_result(plan.backend, rc == 0)
     return rc
 
 

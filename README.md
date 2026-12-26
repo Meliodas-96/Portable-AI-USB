@@ -67,14 +67,16 @@ Al arrancar por primera vez ocurrirá todo en orden:
    - `2` → **Asistente rápido** (2–3 preguntas: tipo de uso, *thinking* y modo).
    - `3` → **Auto-Benchmark** (`llama-bench -o json`, mide motores reales en este PC y guarda el ganador localmente).
    - `4` → **Personalizar avanzado** (motor, GPU exacta o multi-GPU, `-ngl`, contexto, KV `f16`/`q8_0`/`q4_0`, Flash Attention, `-lm`, hilos, *thinking*, `ngram-cache` y puerto).
+   - `5` → **Actualizar `llama.cpp`** (descarga/organiza binarios en `bin/` con verificación **SHA-256** y hasta 3 reintentos).
+   - `6` → **Re-verificar entorno y red** (resetea contadores de fallos y vuelve a comprobar librerías, driver CUDA y actualizaciones).
 
 ## Comandos útiles (actualización y diagnóstico)
 
 ```bash
-# Descargar o actualizar binarios portables de llama.cpp dentro de bin/
+# Descargar o actualizar binarios portables de llama.cpp dentro de bin/ (con SHA-256)
 python3 launcher.py --setup
 
-# Ver qué archivos y tamaños se descargarían sin bajar nada
+# Ver qué archivos, tamaños y SHA-256 se descargarían sin bajar nada
 python3 launcher.py --setup-dry-run
 
 # Descargar packs concretos de forma directa
@@ -83,9 +85,13 @@ python3 launcher.py --setup --setup-targets win,win-cuda,linux
 # Comprobar Python, venv y requirements.txt sin arrancar modelos
 python3 launcher.py --check-env
 
-# Analizar hardware, modelos y comando recomendado (texto o JSON)
+# Analizar hardware, verificaciones previas, modelos y comando recomendado
 python3 launcher.py --inspect
 python3 launcher.py --inspect --json
+
+# Omitir la comprobación de red al arrancar o forzar re-verificación
+python3 launcher.py --skip-update-check
+python3 launcher.py --force-check
 
 # Previsualizar comando final para un modelo sin ejecutarlo
 python3 launcher.py --model qwen --mode browser --dry-run
@@ -95,7 +101,12 @@ python3 launcher.py --model qwen --mode browser --dry-run
 
 ## Qué hace automáticamente por dentro
 
-- **Todo portable dentro de `bin/`**: en Windows extrae y aplana las carpetas `bin/win/` y `bin/win-cuda/` (eliminando los `.zip` temporales); en Linux guarda los `.tar.gz` (incluyendo `cudart` + `llama` en `bin/linux-cuda/`) y los extrae en `/tmp` con marcador `.stamp` para funcionar desde USB `exFAT`.
+- **Verificación automática en cada arranque**:
+  - **Actualizaciones de `llama.cpp`**: comprueba rápidamente GitHub Releases (timeout corto de `3.5s`) comparando con la build local; si falla 3 veces seguidas (p. ej. sin red), arranca directo en local mostrando un `[AVISO]` (se reactiva con `[5]`/`[6]` o `--force-check`).
+  - **Driver NVIDIA / CUDA**: lee `nvidia-smi` (compatible con formato clásico `CUDA Version` y moderno `CUDA UMD Version`) y avisa / cambia a Vulkan o CPU si el driver es demasiado antiguo para el binario CUDA.
+  - **Librerías del sistema en Linux**: comprueba con `ldd` las librerías obligatorias (`libgomp.so.1`, `libssl.so.3`, etc.) y la opcional `libvulkan.so.1`, sugiriendo el comando de instalación si falta alguna.
+  - **Fallback automático tras 3 fallos**: si un motor falla 3 veces seguidas al arrancar, se degrada automáticamente con aviso previo para que el lanzador siga funcionando usando una alternativa disponible.
+- **Todo portable dentro de `bin/` (con SHA-256)**: en Windows extrae y aplana las carpetas `bin/win/` y `bin/win-cuda/` verificando `sha256` del `digest` de GitHub (con hasta 3 reintentos y borrando los `.zip` temporales); en Linux guarda los `.tar.gz` (incluyendo `cudart` + `llama` en `bin/linux-cuda/`) y los extrae en `/tmp` con marcador `.stamp` para funcionar desde USB `exFAT`.
 - **Detección real de GPU y VRAM libre** vía `llama-bench --list-devices` (evita el límite de 4 GB de WMI en Windows y descarta renderizadores software como `llvmpipe`/`swiftshader`).
 - **Aislamiento multi-GPU**: fija la mejor GPU con `-dev` para no mezclar una dedicada moderna con una secundaria antigua o integrada.
 - **Inspector binario GGUF** (sin cargar los pesos): arquitectura, tamaño, cuantización (`file_type`), `context_length`, MoE, soporte de *thinking*, `prism.hadamard`, muestreo embebido y `mmproj`.
