@@ -333,6 +333,29 @@ class TestHfAndAuxPairing(unittest.TestCase):
         self.assertIn("--reasoning", cmd_plain)
         self.assertIn("--reasoning-budget", cmd_plain)
 
+    def test_hf_download_always_uses_repo_subfolder(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            orig_models = hf.MODELS_DIR
+            orig_dl = hf.download_file_verified
+            orig_free = hf.dir_free_gib
+            saved_paths: list[Path] = []
+
+            def fake_dl(_url: str, dest: Path, **_kw) -> None:
+                dest.write_bytes(b"gguf")
+                saved_paths.append(dest)
+
+            try:
+                hf.MODELS_DIR = Path(td)
+                hf.download_file_verified = fake_dl
+                hf.dir_free_gib = lambda _p: 100.0
+                rc = hf._download_selected_files("org/Single-Model-GGUF", [{"path": "Single-Model-Q4_K_M.gguf", "size": 4}])
+                self.assertEqual(rc, 0)
+                self.assertEqual(saved_paths, [Path(td).resolve() / "Single-Model-GGUF" / "Single-Model-Q4_K_M.gguf"])
+            finally:
+                hf.MODELS_DIR = orig_models
+                hf.download_file_verified = orig_dl
+                hf.dir_free_gib = orig_free
+
 
 if __name__ == "__main__":
     unittest.main()

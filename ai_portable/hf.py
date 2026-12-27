@@ -242,9 +242,9 @@ def _print_role_legend() -> None:
     print(f"  {_role_tag('draft')} Modelo borrador (dflash/draft) para acelerar (opcional).")
 
 
-def _download_selected_files(repo_id: str, files: List[Dict[str, Any]], use_subfolder: bool) -> int:
+def _download_selected_files(repo_id: str, files: List[Dict[str, Any]]) -> int:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    target_dir = (MODELS_DIR / safe_repo_slug(repo_id)) if use_subfolder else MODELS_DIR
+    target_dir = MODELS_DIR / safe_repo_slug(repo_id)
     target_dir.mkdir(parents=True, exist_ok=True)
     models_root = MODELS_DIR.resolve()
 
@@ -345,9 +345,9 @@ def run_hf_downloader(si: SystemInfo) -> int:
         return 1
 
     has_aux = bool(mmprojs or drafts)
-    use_subfolder = has_aux or any(g.is_shard_set for g in mains)
+    dest_preview = f"modelos/{safe_repo_slug(repo_id)}/"
 
-    print(f"\nContenido de {repo_id}:")
+    print(f"\nContenido de {repo_id} (destino: {dest_preview}):")
     if has_aux:
         _print_role_legend()
 
@@ -362,16 +362,16 @@ def run_hf_downloader(si: SystemInfo) -> int:
         if not idxs:
             return 1
         files = [f for i in idxs for f in all_groups[i].files]
-        return _download_selected_files(repo_id, files, use_subfolder=True)
+        return _download_selected_files(repo_id, files)
 
-    # Si no hay auxiliares, seleccion simple o manual
+    # Si no hay auxiliares, seleccion simple o manual (siempre en modelos/<repo>/)
     if not has_aux:
-        raw = input("\nElige modelo principal (o varios con coma ej: 0,1 | Enter = cancelar): ").strip()
+        raw = input(f"\nElige modelo principal (o varios con coma ej: 0,1 | Enter = cancelar): ").strip()
         idxs = _parse_multi_indices(raw, len(mains))
         if not idxs:
             return 1
         files = [f for i in idxs for f in mains[i].files]
-        return _download_selected_files(repo_id, files, use_subfolder=(len(idxs) > 1 or any(mains[i].is_shard_set for i in idxs)))
+        return _download_selected_files(repo_id, files)
 
     # Flujo guiado para repositorios con extras (mmproj / dflash / draft)
     selected_main = mains[0]
@@ -387,7 +387,7 @@ def run_hf_downloader(si: SystemInfo) -> int:
             if not idxs:
                 return 1
             files = [f for i in idxs for f in all_groups[i].files]
-            return _download_selected_files(repo_id, files, use_subfolder=use_subfolder)
+            return _download_selected_files(repo_id, files)
         if not ch_m.isdigit() or not (0 <= int(ch_m) < len(mains)):
             return 1
         selected_main = mains[int(ch_m)]
@@ -395,7 +395,6 @@ def run_hf_downloader(si: SystemInfo) -> int:
     mm_match = match_aux_file(selected_main, mmprojs)
     dr_match = match_aux_file(selected_main, drafts)
     bundles = build_hf_bundles(selected_main, mm_match, dr_match)
-    dest_preview = f"modelos/{safe_repo_slug(repo_id)}/"
 
     print(c_cyan(f"\nQue quieres instalar? (se guardara en {dest_preview}):"))
     for opt in bundles:
@@ -412,10 +411,10 @@ def run_hf_downloader(si: SystemInfo) -> int:
         if not idxs:
             return 1
         files = [f for i in idxs for f in all_groups[i].files]
-        return _download_selected_files(repo_id, files, use_subfolder=use_subfolder)
+        return _download_selected_files(repo_id, files)
 
     chosen = bundles[0] if pick == "" else next((b for b in bundles if b.key == pick), None)
     if not chosen:
         print(c_yellow("Opcion no valida; cancelado."))
         return 1
-    return _download_selected_files(repo_id, chosen.all_files, use_subfolder=use_subfolder)
+    return _download_selected_files(repo_id, chosen.all_files)
