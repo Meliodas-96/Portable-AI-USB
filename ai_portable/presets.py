@@ -12,7 +12,7 @@ from .models import LaunchPlan
 _PERSIST_FIELDS = (
     "mode", "profile_label", "ngl", "n_cpu_moe", "fit_target_mib", "ctx",
     "kv_type", "flash_attn", "batch_size", "ubatch_size", "threads",
-    "threads_batch", "load_mode", "parallel", "cache_ram_mib", "cache_reuse",
+    "threads_batch", "poll", "load_mode", "parallel", "cache_ram_mib", "cache_reuse",
     "reasoning", "reasoning_budget", "reasoning_effort", "sampling", "spec_type", "use_mmproj",
     "host", "port", "open_browser", "extra_args",
 )

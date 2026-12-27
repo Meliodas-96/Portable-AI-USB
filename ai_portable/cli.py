@@ -22,7 +22,7 @@ from .gguf import scan_models
 from .hardware import compute_machine_id, detect_system, run_preflight_checks
 from .hf import run_hf_downloader
 from .models import DeviceInfo, LaunchPlan, ModelInfo, PreflightReport, SystemInfo
-from .planner import build_plan, estimate_vram_gib, find_compatible_draft_model, get_rule
+from .planner import build_plan, estimate_vram_gib, find_compatible_draft_model, get_rule, is_weak_uma_device
 from .presets import apply_preset, list_presets, save_preset
 from .runner import build_command, execute_plan, fmt_cmd, print_plan_summary
 
@@ -52,9 +52,11 @@ def print_header(si: SystemInfo, preflight: Optional[PreflightReport] = None) ->
 
 def choose_model(si: SystemInfo, models: List[ModelInfo], compat: Dict[str, Any], profile: Dict[str, Any], preflight: PreflightReport) -> Optional[ModelInfo]:
     print("\n" + c_cyan("=== PASO 1 / 3: ELIGE UN MODELO ==="))
+    if not any(not d.uma for d in si.devices):
+        print(c_dim("  (Sin GPU dedicada: para chat agil van mejor modelos ligeros 1.5B-4B o MoE pequenos.)"))
     for i, m in enumerate(models):
         rec = build_plan(si, m, compat, profile, preflight=preflight, all_models=models)
-        b_col = c_green(rec.fit_badge) if "Rapido" in rec.fit_badge else (c_yellow(rec.fit_badge) if ("KV8" in rec.fit_badge or "Hibrido" in rec.fit_badge or "MoE" in rec.fit_badge) else c_dim(rec.fit_badge))
+        b_col = c_green(rec.fit_badge) if "Rapido" in rec.fit_badge else (c_yellow(rec.fit_badge) if any(x in rec.fit_badge for x in ("KV8", "Hibrido", "MoE", "iGPU", "Justo")) else c_dim(rec.fit_badge))
         spd = c_green(f" [{rec.measured_tg:.1f} t/s medido]") if rec.measured_tg else ""
         extras = (" +Vision" if m.mmproj_path else "") + (" +Draft" if m.draft_path else "")
         print(f"  [{i}] {m.rel_path} ({m.short_desc}, {m.size_gib:.2f} GiB{extras}) {b_col}{spd}")
@@ -96,7 +98,9 @@ def choose_gpu_and_engine(
         inst_b = preflight.installed_builds.get(d.backend, 0)
         if d.backend in warn_map and (not max_b or inst_b <= max_b):
             tags.append(f"AVISO: revisar en {m.quant}")
-        if not d.is_modern_gpu and d.backend == "vulkan":
+        if is_weak_uma_device(d):
+            tags.append("RAM compartida; prueba [3]")
+        elif not d.is_modern_gpu and d.backend == "vulkan":
             tags.append("mas lenta")
         t_str = f" [{' | '.join(tags)}]" if tags else ""
         lbl = f"{d.device_id:<7} - {d.name} ({d.free_gib:.1f}/{d.total_gib:.1f} GiB libres, {d.backend.upper()}){t_str}"
@@ -156,7 +160,6 @@ def apply_quick_profile(si: SystemInfo, plan: LaunchPlan, compat: Dict[str, Any]
                 print(c_yellow(f"  [AVISO] Contexto mantenido en {plan.ctx} para no expulsar mas capas de {cur_dev.device_id}."))
         else:
             plan.ctx = min(plan.ctx, target_ctx)
-        plan.ctx = min(plan.ctx, target_ctx) if cur_dev is None else plan.ctx
         plan.fit_ctx = plan.ctx
         plan.reasoning = "off"
         plan.reasoning_budget = 0
@@ -227,7 +230,8 @@ def run_advanced_editor(si: SystemInfo, plan: LaunchPlan, all_models: List[Model
         print(f"  [2] Capas / MoE      : -ngl {plan.ngl} | -ncmoe {plan.n_cpu_moe} | -fitt {plan.fit_target_mib} MiB")
         print(f"  [3] Contexto / KV/FA : -c {plan.ctx} | kv={plan.kv_type} | fa={plan.flash_attn}")
         print(f"  [4] Batch / uBatch   : -b {plan.batch_size} -ub {plan.ubatch_size}")
-        print(f"  [5] Hilos CPU        : -t {plan.threads} -tb {plan.threads_batch} (fisicos: {si.physical_cores})")
+        poll_lbl = f"poll={plan.poll}" if plan.poll >= 0 else "poll=auto"
+        print(f"  [5] Hilos CPU / Poll : -t {plan.threads} -tb {plan.threads_batch} | {poll_lbl} (fisicos: {si.physical_cores})")
         print(f"  [6] Carga / Slots    : -lm {plan.load_mode} | -np {plan.parallel} | -cram {plan.cache_ram_mib}M | reuse={plan.cache_reuse}")
         ef_lbl = f" | effort={plan.reasoning_effort}" if plan.reasoning_effort else ""
         print(f"  [7] Thinking         : {plan.reasoning} (off / budget / on) | budget={plan.reasoning_budget}{ef_lbl}")
@@ -275,8 +279,11 @@ def run_advanced_editor(si: SystemInfo, plan: LaunchPlan, all_models: List[Model
         elif k == "5":
             tv = input(f"  -t generacion (Enter={plan.threads}): ").strip()
             tb = input(f"  -tb batch/prompt (Enter={plan.threads_batch}): ").strip()
+            pv = input(f"  --poll (-1=auto, 0=sin busy-wait, 0..100, Enter={plan.poll}): ").strip()
             if tv.isdigit() and int(tv) >= 1: plan.threads = int(tv)
             if tb.isdigit() and int(tb) >= 1: plan.threads_batch = int(tb)
+            if pv == "-1": plan.poll = -1
+            elif pv.isdigit() and 0 <= int(pv) <= 100: plan.poll = int(pv)
         elif k == "6":
             lm = input(f"  -lm (none/auto/mmap/dio/mlock, Enter={plan.load_mode}): ").strip().lower()
             if lm in ("none", "auto", "mmap", "dio", "mlock", "mmap+mlock"): plan.load_mode = lm
@@ -356,7 +363,7 @@ def print_inspect(si: SystemInfo, models: List[ModelInfo], compat: Dict[str, Any
         for m in models:
             rec = build_plan(si, m, compat, profile, preflight=preflight, all_models=models)
             cmd, _ = build_command(si, rec)
-            payload["models"].append({"model": asdict(m), "recommendation": {"backend": rec.backend, "device_id": rec.device_id, "ctx": rec.ctx, "kv_type": rec.kv_type, "flash_attn": rec.flash_attn, "load_mode": rec.load_mode, "n_cpu_moe": rec.n_cpu_moe, "parallel": rec.parallel, "cache_ram_mib": rec.cache_ram_mib, "cache_reuse": rec.cache_reuse, "reasoning": rec.reasoning, "fit_badge": rec.fit_badge, "reason": rec.reason, "warnings": rec.warnings, "command": cmd}})
+            payload["models"].append({"model": asdict(m), "recommendation": {"backend": rec.backend, "device_id": rec.device_id, "ctx": rec.ctx, "kv_type": rec.kv_type, "flash_attn": rec.flash_attn, "load_mode": rec.load_mode, "n_cpu_moe": rec.n_cpu_moe, "threads": rec.threads, "poll": rec.poll, "parallel": rec.parallel, "cache_ram_mib": rec.cache_ram_mib, "cache_reuse": rec.cache_reuse, "reasoning": rec.reasoning, "reasoning_effort": rec.reasoning_effort, "fit_badge": rec.fit_badge, "reason": rec.reason, "warnings": rec.warnings, "command": cmd}})
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return
     print_header(si, preflight)

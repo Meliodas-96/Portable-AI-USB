@@ -143,7 +143,10 @@ class ModelInfo:
         if self.quant and self.quant != "desconocido":
             parts.append(self.quant)
         if self.is_moe:
-            parts.append(f"MoE({self.expert_count}E)")
+            if self.expert_used_count > 0:
+                parts.append(f"MoE({self.expert_used_count}/{self.expert_count}E)")
+            else:
+                parts.append(f"MoE({self.expert_count}E)")
         return " ".join(parts) if parts else self.arch
 
 
@@ -153,6 +156,10 @@ class PreflightReport:
     missing_libs: List[str] = field(default_factory=list)
     optional_missing_libs: List[str] = field(default_factory=list)
     linux_install_hint: str = ""
+    power_profile: str = ""
+    cpu_governor: str = ""
+    cpu_epp: str = ""
+    is_power_saving: bool = False
     cuda_ok: bool = True
     cuda_driver_ver: str = ""
     cuda_driver_cuda: str = ""
@@ -176,6 +183,9 @@ class PreflightReport:
                 lines.append((not bool(self.optional_missing_libs), "Libs Linux", f"OK{opt}"))
             else:
                 lines.append((False, "Libs Linux", f"Faltan: {', '.join(self.missing_libs)}"))
+            if self.is_power_saving:
+                details = [x for x in (self.power_profile, f"EPP={self.cpu_epp}" if self.cpu_epp else "", f"gov={self.cpu_governor}" if self.cpu_governor else "") if x]
+                lines.append((False, "Energia", f"Modo ahorro ({', '.join(details)}) - puede frenar CPU/iGPU; usa Equilibrado o Rendimiento"))
         if self.cuda_driver_ver or self.cuda_warning:
             if self.cuda_ok:
                 btxt = f" | binario CUDA {self.cuda_bin_major}.x" if self.cuda_bin_major else ""
@@ -213,6 +223,7 @@ class LaunchPlan:
     ubatch_size: int = 512
     threads: int = 4
     threads_batch: int = 4
+    poll: int = -1  # -1 = default llama.cpp, 0..100 = explicito (--poll)
     load_mode: str = "auto"
     parallel: int = 1
     cache_ram_mib: int = 2048

@@ -71,6 +71,8 @@ def build_command(si: SystemInfo, plan: LaunchPlan) -> Tuple[Optional[List[str]]
         "-fa", plan.flash_attn, "-t", str(plan.threads), "-tb", str(plan.threads_batch),
         "-lm", plan.load_mode,
     ]
+    if plan.poll >= 0:
+        cmd += ["--poll", str(plan.poll)]
     if plan.kv_type and plan.kv_type != "f16":
         cmd += ["-ctk", plan.kv_type, "-ctv", plan.kv_type]
 
@@ -129,6 +131,8 @@ def _open_browser_when_ready(port: int, stop: threading.Event) -> None:
 
 def _diagnose_stderr(tail: str) -> str:
     low = tail.lower()
+    if "device lost" in low or "vk_error_device_lost" in low:
+        return "La GPU/iGPU Vulkan se colgo (device lost). En graficas integradas usa Solo CPU o actualiza Mesa/drivers."
     if "out of memory" in low or "cuda error" in low or "failed to allocate" in low:
         return "Memoria VRAM/RAM insuficiente (prueba menor -c, KV q8_0/q4_0 o modo hibrido)."
     if "unknown model architecture" in low or "not supported" in low:
@@ -166,8 +170,9 @@ def print_plan_summary(plan: LaunchPlan) -> None:
     print(f"  Modo/Perfil : {mode_lbl} | {plan.profile_label}")
     print(f"  Motor/GPU   : {plan.backend.upper()} -> {dev_str} ({plan.fit_badge})" + (f" | ts={plan.tensor_split}" if plan.tensor_split else ""))
     moe_txt = f" | ncmoe={plan.n_cpu_moe}" if plan.n_cpu_moe > 0 else ""
+    poll_txt = f" poll={plan.poll}" if plan.poll >= 0 else ""
     srv_txt = f" | np={plan.parallel} cram={plan.cache_ram_mib}M" if plan.mode in ("browser", "router") else ""
-    print(f"  Ajustes     : ngl={plan.ngl}{moe_txt} | ctx={plan.ctx} | kv={plan.kv_type} | fa={plan.flash_attn} | -t {plan.threads}/{plan.threads_batch} | lm={plan.load_mode}{srv_txt}")
+    print(f"  Ajustes     : ngl={plan.ngl}{moe_txt} | ctx={plan.ctx} | kv={plan.kv_type} | fa={plan.flash_attn} | -t {plan.threads}/{plan.threads_batch}{poll_txt} | lm={plan.load_mode}{srv_txt}")
     if plan.mode != "router" and (plan.model.supports_thinking or plan.reasoning != "auto" or plan.reasoning_effort):
         th = f"budget {plan.reasoning_budget}" if plan.reasoning == "budget" else plan.reasoning
         ef = f" | effort={plan.reasoning_effort}" if plan.reasoning_effort else ""

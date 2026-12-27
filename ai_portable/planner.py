@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from .core import IS_WINDOWS
 from .models import DeviceInfo, LaunchPlan, ModelInfo, PreflightReport, SystemInfo
 
 
@@ -140,6 +141,20 @@ def _should_warn_backend(rule: Dict[str, Any], backend: str, installed_build: in
     return msg
 
 
+def is_weak_uma_device(dev: DeviceInfo) -> bool:
+    """Detecta graficas integradas (memoria compartida UMA) sin matrix cores dedicados."""
+    return dev.uma and dev.matrix_cores in ("", "none")
+
+
+def dynamic_default_cpu_poll(si: SystemInfo, preflight: Optional[PreflightReport] = None) -> int:
+    """Evita busy-wait (--poll 50) en portatiles/ahorro de energia; deja -1 en equipos sin limite hasta medir."""
+    if preflight and preflight.is_power_saving:
+        return 0
+    if (not IS_WINDOWS) and si.physical_cores <= 6:
+        return 0
+    return -1
+
+
 def compute_fit_for_target(
     si: SystemInfo,
     m: ModelInfo,
@@ -159,6 +174,8 @@ def compute_fit_for_target(
         warnings.append(wm)
 
     if backend == "cpu":
+        if (not m.is_moe) and m.size_gib >= 6.0:
+            warnings.append("Modelo denso grande en CPU: lee todos sus pesos en cada token. Para mas fluidez usa un modelo ligero (1.5B-4B) o un MoE.")
         if si.ram_free_gib >= 16 and m.size_gib <= si.ram_free_gib * 0.65:
             return min(8192, max_native), "f16", "auto", "0", 0, "[Solo CPU]", 1024, 256, 0, 0.0, warnings
         if m.size_gib <= si.ram_free_gib * 0.80:
@@ -178,11 +195,30 @@ def compute_fit_for_target(
         return min(4096, max_native), "q8_0", "on", "auto", 0, "[Multi-GPU Hibrido]", 1024, 256, fit_t, round(est, 2), warnings
 
     assert dev is not None
+    # En iGPU/UMA la "VRAM" es la propia RAM del sistema: acotar contra la RAM real disponible y etiquetar con honestidad.
+    if dev.uma:
+        eff_free = min(dev.free_gib, si.ram_free_gib * 0.80) if si.ram_free_gib > 0 else dev.free_gib
+        fit_t = dynamic_fit_target_mib(eff_free)
+        margin_g = (fit_t / 1024.0) + 0.15
+        if is_weak_uma_device(dev):
+            warnings.append(f"{dev.device_id} es grafica integrada (iGPU/UMA con RAM compartida); prueba [3] Auto-Benchmark para comparar contra Solo CPU.")
+        if (not m.is_moe) and m.size_gib >= 6.0:
+            warnings.append("Modelo denso grande en iGPU/UMA: en equipos sin GPU dedicada van mejor modelos ligeros (1.5B-4B) o MoE.")
+        for kv, badge in (("f16", "[iGPU / UMA]"), ("q8_0", "[iGPU + KV8]")):
+            for cand in (8192, 4096, 2048):
+                if cand > max_native and max_native >= 2048:
+                    continue
+                need = estimate_vram_gib(m, cand, kv, compat, margin_gib=margin_g, use_mmproj=bool(m.mmproj_path))
+                if need <= eff_free:
+                    return cand, kv, "auto", "all", 0, badge, 1024, 256, fit_t, round(need, 2), warnings
+        warnings.append("RAM libre ajustada para este modelo en iGPU/UMA; considera Solo CPU o menor contexto.")
+        return 2048, "q8_0", "auto", "auto", 0, "[Justo RAM]", 1024, 256, fit_t, round(estimate_vram_gib(m, 2048, "q8_0", compat, margin_gib=margin_g), 2), warnings
+
     free_v = dev.free_gib
     fit_t = dynamic_fit_target_mib(free_v)
     margin_g = (fit_t / 1024.0) + 0.15
     fa = "on" if dev.is_modern_gpu else "auto"
-    bs, ubs = (2048, 512) if (free_v >= 6.0 and not dev.uma) else (1024, 256)
+    bs, ubs = (2048, 512) if free_v >= 6.0 else (1024, 256)
     for kv, badge in (("f16", "[GPU - Rapido]"), ("q8_0", "[GPU + KV8]")):
         for cand in (8192, 4096, 2048):
             if cand > max_native and max_native >= 2048:
@@ -228,6 +264,7 @@ def build_plan(
     measured_build = 0
     saved_fa: Optional[str] = None
     saved_threads: Optional[int] = None
+    saved_poll: Optional[int] = None
     extra_warns: List[str] = []
 
     if backend is None:
@@ -244,6 +281,7 @@ def build_plan(
                 backend, device = "cpu", None
                 measured_tg, measured_pp, measured_build = bm.get("tg_ts"), bm.get("pp_ts"), bm_b
                 saved_fa, saved_threads = bm.get("fa"), bm.get("threads")
+                saved_poll = int(bm["poll"]) if "poll" in bm and bm["poll"] is not None else None
                 reason = f"Ganador medido en este equipo ({measured_tg:.1f} t/s)."
             elif bb in si.backends:
                 dm = next((d for d in si.devices if d.backend == bb and d.device_id == bd), None)
@@ -251,27 +289,34 @@ def build_plan(
                     backend, device = bb, dm
                     measured_tg, measured_pp, measured_build = bm.get("tg_ts"), bm.get("pp_ts"), bm_b
                     saved_fa, saved_threads = bm.get("fa"), bm.get("threads")
+                    saved_poll = int(bm["poll"]) if "poll" in bm and bm["poll"] is not None else None
                     reason = f"Ganador medido en este equipo ({measured_tg:.1f} t/s en {dm.device_id})."
         elif bm and bm.get("backend") in deg:
             extra_warns.append(f"Se omitio {bm['backend'].upper()}: {deg[bm['backend']]}")
 
     if backend is None:
-        for bn in rule.get("preferred_order", ["cuda", "vulkan", "cpu"]):
-            if bn == "cpu":
-                backend, device, reason = "cpu", None, "Solo CPU (no se detecto GPU compatible)."
-                break
-            if bn in deg:
-                msg = f"Se omitio {bn.upper()}: {deg[bn]}"
-                if msg not in extra_warns:
-                    extra_warns.append(msg)
-                continue
-            if bn in si.backends:
-                cands = sorted([d for d in si.devices if d.backend == bn], key=lambda d: d.score, reverse=True)
-                if cands:
-                    backend, device = bn, cands[0]
+        # Sin benchmark previo, si solo hay graficas integradas (UMA sin matrix cores), priorizar Solo CPU por estabilidad y rendimiento real
+        has_only_weak_uma = bool(si.devices) and all(is_weak_uma_device(d) for d in si.devices)
+        if has_only_weak_uma:
+            backend, device = "cpu", None
+            reason = "Solo grafica integrada (iGPU/UMA sin matrix cores): priorizando Solo CPU por defecto (usa [3] para comparar con iGPU)."
+        else:
+            for bn in rule.get("preferred_order", ["cuda", "vulkan", "cpu"]):
+                if bn == "cpu":
+                    backend, device, reason = "cpu", None, "Solo CPU (no se detecto GPU compatible)."
                     break
-        if backend is None:
-            backend, device, reason = "cpu", None, "Solo CPU (no se detecto GPU compatible)."
+                if bn in deg:
+                    msg = f"Se omitio {bn.upper()}: {deg[bn]}"
+                    if msg not in extra_warns:
+                        extra_warns.append(msg)
+                    continue
+                if bn in si.backends:
+                    cands = sorted([d for d in si.devices if d.backend == bn], key=lambda d: d.score, reverse=True)
+                    if cands:
+                        backend, device = bn, cands[0]
+                        break
+            if backend is None:
+                backend, device, reason = "cpu", None, "Solo CPU (no se detecto GPU compatible)."
 
     cur_build = inst_builds.get(backend, 0)
     ctx, kv, fa, ngl, ncmoe, badge, bs, ubs, fit_t, est_v, warns = compute_fit_for_target(
@@ -307,6 +352,7 @@ def build_plan(
 
     ts = compute_tensor_split(multi_devs) if multi_devs else ""
     threads = int(saved_threads) if (saved_threads and saved_threads > 0) else si.physical_cores
+    poll = saved_poll if (saved_poll is not None and saved_poll >= 0) else (dynamic_default_cpu_poll(si, preflight) if backend == "cpu" else -1)
 
     return LaunchPlan(
         model=m, backend=backend, device_id=device.device_id if device else None,
@@ -314,7 +360,7 @@ def build_plan(
         tensor_split=ts, mode=mode, ngl=ngl, n_cpu_moe=ncmoe,
         use_fit=(backend != "cpu" and ncmoe == 0), fit_target_mib=fit_t, fit_ctx=ctx,
         ctx=ctx, kv_type=kv, flash_attn=fa, batch_size=bs, ubatch_size=ubs,
-        threads=threads, threads_batch=max(threads, si.logical_threads),
+        threads=threads, threads_batch=max(threads, si.logical_threads), poll=poll,
         load_mode="none" if si.storage.is_removable_or_exfat else "auto",
         parallel=1, cache_ram_mib=dynamic_cache_ram_mib(si.ram_free_gib), cache_reuse=cache_reuse,
         reasoning=("off" if m.supports_thinking else "auto"),

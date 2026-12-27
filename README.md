@@ -73,6 +73,7 @@ Portable-AI-USB/
 - **Estimación de VRAM más precisa**: descuenta `mmproj` en modelos de visión, `sliding_window` (**SWA**) y estado recurrente SSM/DeltaNet en modelos híbridos.
 - **Benchmarks versionados**: guarda `llama_build`, `fa` y `threads`, avisa si un benchmark quedó antiguo tras actualizar `llama.cpp` y silencia avisos obsoletos de `compat.json`.
 - **Control real de RAM y contexto**: `-np 1`, `-cram` dinámico según RAM libre, `-fitt` dinámico (256/512/1024 MiB según VRAM libre) y `-fitc` alineado con `-c`.
+- **Linux, `iGPU/UMA` y CPU inteligentes**: detecta perfil energético/EPP en Linux (avisa si está en modo ahorro), etiqueta gráficas integradas como `[iGPU / UMA]` (acotando contra RAM real y sin `-ncmoe`), prioriza **Solo CPU** sin GPU dedicada hasta que el benchmark demuestre lo contrario, incluye ajuste/barrido dinámico de `--poll` y diagnostica `device lost` en Vulkan.
 - **Diagnóstico real de fallos**: en modo servidor guarda el comando y la cola de `stderr` en `logs/last_run.log` (y cierra procesos hijo limpiamente con `Ctrl+C`).
 - **Auto-detección de *draft models* (`-md`) y MTP** (`draft-mtp`) para aceleración especulativa.
 

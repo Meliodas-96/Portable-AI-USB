@@ -237,6 +237,44 @@ def check_linux_syslibs(si: SystemInfo) -> Tuple[bool, List[str], List[str], str
     return (not miss_req), miss_req, miss_opt, hint
 
 
+def classify_power_saving(power_profile: str, governor: str, epp: str) -> bool:
+    """Evalua de forma dinamica si Linux esta limitando CPU/iGPU por ahorro de energia."""
+    pp = power_profile.strip().lower()
+    gov = governor.strip().lower()
+    ep = epp.strip().lower()
+    if pp in ("power-saver", "low-power"):
+        return True
+    if ep in ("power", "balance_power"):
+        return True
+    # intel_pstate / amd-pstate usan governor='powersave' incluso en modo rendimiento si EPP != power
+    if gov == "powersave" and not ep and pp == "":
+        return False
+    return False
+
+
+def detect_linux_power_profile() -> Tuple[str, str, str, bool]:
+    """Lee perfil energetico, governor y EPP en Linux (solo lectura, sin sudo)."""
+    if IS_WINDOWS:
+        return "", "", "", False
+    gov = epp = pp = ""
+    gov_p = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+    epp_p = Path("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")
+    try:
+        if gov_p.is_file():
+            gov = gov_p.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    try:
+        if epp_p.is_file():
+            epp = epp_p.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    if shutil.which("powerprofilesctl"):
+        pp_out = run_capture(["powerprofilesctl", "get"], timeout=2).strip()
+        pp = pp_out.splitlines()[0].strip() if pp_out else ""
+    return pp, gov, epp, classify_power_saving(pp, gov, epp)
+
+
 def run_preflight_checks(si: SystemInfo, skip_update_check: bool = False, force_check: bool = False) -> PreflightReport:
     rep = PreflightReport()
     state = load_runtime_state()
@@ -246,6 +284,7 @@ def run_preflight_checks(si: SystemInfo, skip_update_check: bool = False, force_
         save_runtime_state(state)
 
     rep.syslib_ok, rep.missing_libs, rep.optional_missing_libs, rep.linux_install_hint = check_linux_syslibs(si)
+    rep.power_profile, rep.cpu_governor, rep.cpu_epp, rep.is_power_saving = detect_linux_power_profile()
     rep.cuda_ok, rep.cuda_driver_ver, rep.cuda_driver_cuda, rep.cuda_bin_major, rep.cuda_warning = check_cuda_driver(si)
     if not rep.cuda_ok:
         rep.degraded_backends["cuda"] = rep.cuda_warning

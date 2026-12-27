@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from ai_portable import bins, core, gguf, hf, models, planner, presets, runner
+from ai_portable import bench, bins, core, gguf, hardware, hf, models, planner, presets, runner
 
 
 def _make_sys(free_vram_gib: float = 15.0, free_ram_gib: float = 24.0, is_usb: bool = True) -> models.SystemInfo:
@@ -355,6 +355,77 @@ class TestHfAndAuxPairing(unittest.TestCase):
                 hf.MODELS_DIR = orig_models
                 hf.download_file_verified = orig_dl
                 hf.dir_free_gib = orig_free
+
+
+class TestLinuxAndUmaOptimization(unittest.TestCase):
+    def test_power_saving_classification(self) -> None:
+        self.assertTrue(hardware.classify_power_saving("power-saver", "powersave", "power"))
+        self.assertTrue(hardware.classify_power_saving("balanced", "powersave", "balance_power"))
+        self.assertFalse(hardware.classify_power_saving("performance", "powersave", "performance"))
+        self.assertFalse(hardware.classify_power_saving("balanced", "powersave", "balance_performance"))
+
+    def test_uma_only_prefers_cpu_and_honest_badge(self) -> None:
+        uma_dev = models.DeviceInfo(
+            backend="vulkan", device_id="Vulkan0", name="Integrated GPU",
+            total_mib=24000, free_mib=21000, uma=True, fp16=True, matrix_cores="none", score=180.0,
+        )
+        bi_vk = models.BackendInfo("vulkan", "Vulkan", "/bin/vk", "/bin/vk/llama-cli", "/bin/vk/llama-server", "/bin/vk/llama-bench")
+        si = models.SystemInfo(
+            os_name="Linux 7.0", os_arch="x86_64", hostname="laptop", cpu_name="LaptopCPU",
+            physical_cores=4, logical_threads=8, ram_total_gib=31.0, ram_free_gib=27.0,
+            storage=models.StorageInfo("/tmp", "exfat", True, "USB"),
+            backends={"vulkan": bi_vk}, devices=[uma_dev],
+        )
+        big_dense = models.ModelInfo(
+            path="/m/big.gguf", rel_path="big.gguf", size_bytes=7 * (1024 ** 3), size_gib=7.0,
+            arch="qwen35", quant="TQ2_0", block_count=48, context_length=32768,
+        )
+        pref = models.PreflightReport(power_profile="power-saver", cpu_governor="powersave", cpu_epp="power", is_power_saving=True)
+        plan = planner.build_plan(si, big_dense, core.load_compat(), {}, preflight=pref, mode="cli")
+        self.assertEqual(plan.backend, "cpu")
+        self.assertEqual(plan.poll, 0)
+        self.assertTrue(any("denso grande" in w for w in plan.warnings))
+        cmd, _ = runner.build_command(si, plan)
+        assert cmd is not None
+        self.assertIn("-dev", cmd)
+        self.assertIn("none", cmd)
+        self.assertIn("--poll", cmd)
+        self.assertIn("0", cmd)
+
+        # Seleccion manual de iGPU/UMA en MoE: nunca etiquetar [GPU - Rapido] ni usar -ncmoe
+        moe = models.ModelInfo(
+            path="/m/moe.gguf", rel_path="moe.gguf", size_bytes=16 * (1024 ** 3), size_gib=16.0,
+            arch="gemma4", quant="Q4_K_M", block_count=30, context_length=32768,
+            expert_count=128, expert_used_count=8,
+        )
+        self.assertIn("8/128E", moe.short_desc)
+        p_uma = planner.build_plan(si, moe, core.load_compat(), {}, backend="vulkan", device=uma_dev, preflight=pref)
+        self.assertEqual(p_uma.n_cpu_moe, 0)
+        self.assertEqual(p_uma.fit_badge, "[iGPU / UMA]")
+        self.assertNotIn("Rapido", p_uma.fit_badge)
+
+    def test_saved_poll_and_device_lost_diag(self) -> None:
+        si = _make_sys()
+        m = models.ModelInfo(path="/m/a.gguf", rel_path="a.gguf", size_bytes=4 * (1024 ** 3), size_gib=4.0, arch="qwen2", quant="Q4_K_M")
+        prof = {"benchmarks": {planner.model_cache_key(m): {"backend": "cpu", "device_id": None, "tg_ts": 10.0, "pp_ts": 40.0, "threads": 4, "poll": 0, "llama_build": 13733}}}
+        p = planner.build_plan(si, m, core.load_compat(), prof, mode="cli")
+        self.assertEqual((p.backend, p.threads, p.poll), ("cpu", 4, 0))
+        self.assertIn("device lost", runner._diagnose_stderr("ggml_vulkan: device lost on Vulkan0").lower())
+        self.assertIn("device lost", bench._classify_bench_error("ggml_vulkan: device lost on Vulkan0").lower())
+
+        # Preset roundtrip incluyendo poll
+        with tempfile.TemporaryDirectory() as td:
+            orig = presets.PRESETS_DIR
+            try:
+                presets.PRESETS_DIR = Path(td)
+                p.poll = 0
+                presets.save_preset("cpu-laptop", p)
+                loaded = presets.list_presets()
+                p2 = planner.build_plan(si, m, core.load_compat(), {})
+                presets.apply_preset(p2, loaded[0])
+                self.assertEqual(p2.poll, 0)
+            finally:
+                presets.PRESETS_DIR = orig
 
 
 if __name__ == "__main__":
